@@ -70,6 +70,13 @@
       - "--set"
       - "watchNamespace={{ kiali.operator_watch_namespace }}"
       - "--set"
+      # Use helm list syntax ({a,b}) - a plain comma-separated value cannot be passed
+      # through --set, where a comma starts a new assignment. The chart joins the
+      # list back into the comma-separated KIALI_CR_ALLOWED_NAMESPACES value.
+      # Approve the operator namespace, the scenario CR namespace and, when the
+      # scenario has one, the OSSMConsole CR namespace.
+      - "crAllowedNamespaces={{ '{' ~ (kiali.operator_cr_allowed_namespaces | default((([kiali.operator_namespace, cr_namespace]) + ([ossmconsole_cr_namespace] if ossmconsole_cr_namespace is defined else [])) | unique | join(','))) ~ '}' }}"
+      - "--set"
       - "clusterRoleCreator={{ kiali.operator_cluster_role_creator | default('true') }}"
       - "--set"
       - "supportImpersonation={{ kiali.operator_support_impersonation | default(is_openshift | ternary('true', 'false')) }}"
@@ -80,6 +87,93 @@
       - "{{ helm_chart_location }}"
     when:
     - operator_installer == "helm"
+
+  - name: Get the externally managed operator deployment
+    k8s_info:
+      api_version: apps/v1
+      kind: Deployment
+      namespace: "{{ kiali.operator_namespace }}"
+      name: kiali-operator
+    register: external_operator_deployment
+    when:
+    - operator_installer == "skip"
+
+  # With an externally managed operator the test harness
+  # must not modify the operator - it can only validate that the operator is configured
+  # to process Kiali CRs from the namespace(s) this scenario uses, and fail with an
+  # actionable message if it is not.
+  - name: Validate that the externally managed operator will process the Kiali CR
+    vars:
+      allowed_env: "{{ external_operator_deployment.resources[0].spec.template.spec.containers[0].env | selectattr('name', 'equalto', 'KIALI_CR_ALLOWED_NAMESPACES') | list }}"
+      # apply the operator's own rules: trim the value; a blank value approves only
+      # the operator's own namespace
+      allowed_value: "{{ ((allowed_env | length > 0) | ternary(allowed_env[0].value | default(''), '')) | trim }}"
+      allowed_resolved: "{{ allowed_value if allowed_value | length > 0 else kiali.operator_namespace }}"
+      allowed_list: "{{ allowed_resolved.split(',') | map('trim') | list }}"
+    fail:
+      msg: >-
+        The externally managed operator in namespace [{{ kiali.operator_namespace }}] is not configured to process
+        Kiali CRs created in namespace [{{ cr_namespace }}]. Its KIALI_CR_ALLOWED_NAMESPACES setting resolves to
+        [{{ allowed_resolved }}]. Configure the external operator with a KIALI_CR_ALLOWED_NAMESPACES value that
+        includes [{{ cr_namespace }}] (or '**' to approve all namespaces), or override/skip this check with
+        validate_external_cr_allowlist=false.
+    when:
+    - operator_installer == "skip"
+    - validate_external_cr_allowlist | default(true) | bool
+    - allowed_value != '**'
+    - cr_namespace not in allowed_list
+
+  # For scenarios that assert a Kiali CR is rejected, the external operator must
+  # actually be able to demonstrate rejection: the fixture namespace must not be
+  # approved. A wildcard ('**') or an over-broad list cannot demonstrate rejection.
+  - name: Validate that the externally managed operator can demonstrate rejection
+    vars:
+      allowed_env: "{{ external_operator_deployment.resources[0].spec.template.spec.containers[0].env | selectattr('name', 'equalto', 'KIALI_CR_ALLOWED_NAMESPACES') | list }}"
+      allowed_value: "{{ ((allowed_env | length > 0) | ternary(allowed_env[0].value | default(''), '')) | trim }}"
+      allowed_resolved: "{{ allowed_value if allowed_value | length > 0 else kiali.operator_namespace }}"
+      allowed_list: "{{ allowed_resolved.split(',') | map('trim') | list }}"
+    fail:
+      msg: >-
+        This scenario asserts that a Kiali CR in namespace [{{ validate_external_cr_rejection_namespace }}] is rejected,
+        but the externally managed operator approves that namespace (KIALI_CR_ALLOWED_NAMESPACES resolves to
+        [{{ allowed_resolved }}]). Configure the external operator with a restrictive list that excludes
+        [{{ validate_external_cr_rejection_namespace }}], or override/skip this check with
+        validate_external_cr_allowlist=false.
+    when:
+    - operator_installer == "skip"
+    - validate_external_cr_allowlist | default(true) | bool
+    - validate_external_cr_rejection_namespace is defined
+    # a wildcard ('**') approves the rejection namespace too - it cannot demonstrate rejection
+    - validate_external_cr_rejection_namespace in allowed_list or allowed_value == '**'
+
+  # The fixture namespaces must also be inside the operator's watch scope - a CR
+  # created outside the watch is never seen by the operator and gets no status, so
+  # neither the approval nor the rejection assertions could ever pass.
+  - name: Validate that the externally managed operator watches the fixture namespaces
+    vars:
+      watch_env: "{{ external_operator_deployment.resources[0].spec.template.spec.containers[0].env | selectattr('name', 'equalto', 'WATCH_NAMESPACE') | list }}"
+      watch_env_value: "{{ ((watch_env | length > 0) | ternary(watch_env[0].value | default(''), '')) | trim }}"
+      # OLM supplies WATCH_NAMESPACE through a fieldRef, not a literal value - resolve
+      # it from the running operator pod's olm.targetNamespaces annotation
+      operator_pods: "{{ query('kubernetes.core.k8s', kind='Pod', namespace=kiali.operator_namespace, label_selector='app.kubernetes.io/name=kiali-operator', errors='ignore') }}"
+      watch_from_pod: "{{ operator_pods | first | default({}) | json_query('metadata.annotations.\"olm.targetNamespaces\"') | default('') }}"
+      watch_value: "{{ watch_env_value if watch_env_value | length > 0 else watch_from_pod }}"
+      # an empty or '**' watch scope means all namespaces are watched
+      watch_namespaces: "{{ [] if (watch_value == '' or watch_value == '**') else (watch_value.split(',') | map('trim') | list) }}"
+      fixture_namespaces: "{{ [cr_namespace] + ([validate_external_cr_rejection_namespace] if validate_external_cr_rejection_namespace is defined else []) }}"
+      unwatched_namespaces: "{{ fixture_namespaces | reject('in', watch_namespaces) | list if watch_namespaces | length > 0 else [] }}"
+    fail:
+      msg: >-
+        The externally managed operator in namespace [{{ kiali.operator_namespace }}] does not watch the fixture
+        namespace(s) [{{ unwatched_namespaces | join(', ') }}] (its WATCH_NAMESPACE resolves to
+        [{{ watch_value }}]). A CR created outside the operator's watch scope is never seen by the operator and
+        gets no status from it, so this scenario cannot run against it. Configure the external operator to watch
+        those namespaces (an empty WATCH_NAMESPACE watches all namespaces), or override/skip this check with
+        validate_external_cr_allowlist=false.
+    when:
+    - operator_installer == "skip"
+    - validate_external_cr_allowlist | default(true) | bool
+    - unwatched_namespaces | length > 0
 
   - name: Make sure the CR namespace exists
     k8s:

@@ -1,0 +1,47 @@
+# Shared OSSMConsole controlling-CR selection, included by both global OSSMConsole
+# playbooks (deploy and remove) after the namespace allow-list check.
+#
+# The shared console plugin is controlled by the oldest OSSMConsole CR in an approved
+# namespace. Both playbooks must make this determination the same way, and it must
+# never fail open: if the controlling CR cannot be identified, the caller must not
+# make plugin changes. The deploy playbook fails the reconcile (it will be retried);
+# the remove playbook skips cleanup and still ends the finalizer successfully so the
+# CR can be deleted - plugin resources may then be left for an administrator to
+# clean up after a persistent API failure.
+#
+# The CR list comes from a kubernetes.core.k8s_info module task with until/retries
+# on the task itself, so every retry makes a fresh API call (a lookup inside task
+# vars is not re-evaluated across retries). The selection reads only the result the
+# current play registered, never a list an earlier play in the same run may have
+# produced. A terminating CR remains in the list, so a controlling CR being deleted
+# stays eligible for its own cleanup.
+#
+# Sets:
+#   - ossmconsole_owner_identified: true when the controlling CR was determined
+#   - oldest_ossmconsole_cr: the controlling CR (only when identified)
+- name: Mark the controlling CR as not yet identified
+  set_fact:
+    ossmconsole_owner_identified: false
+
+- block:
+  - name: List all OSSMConsole CRs, making a fresh API call on every retry
+    kubernetes.core.k8s_info:
+      api_version: "{{ _kiali_io_ossmconsole.apiVersion }}"
+      kind: "{{ _kiali_io_ossmconsole.kind }}"
+    register: ossmconsole_cr_list_result
+    until: ossmconsole_cr_list_result is not failed
+    retries: 5
+    delay: 3
+  ignore_errors: yes
+
+- name: Select the oldest OSSMConsole CR in an approved namespace
+  vars:
+    all_crs: "{{ ossmconsole_cr_list_result.resources | default([]) }}"
+    eligible_crs: "{{ all_crs if cr_all_namespaces_allowed else all_crs | selectattr('metadata.namespace', 'in', cr_allowed_namespaces_list) | list }}"
+  set_fact:
+    oldest_ossmconsole_cr: "{{ eligible_crs | sort(attribute='metadata.creationTimestamp') | first }}"
+    ossmconsole_owner_identified: true
+  when:
+  - ossmconsole_cr_list_result is not failed
+  - all_crs | length > 0
+  - eligible_crs | length > 0

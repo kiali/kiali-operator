@@ -11,6 +11,22 @@
     debug:
       msg: "CR: name={{ ansible_operator_meta.name }}, namespace={{ ansible_operator_meta.namespace }}"
 
+  # Only process Kiali CRs created in approved namespaces. This check runs before
+  # status initialization, version-transition cleanup and any installation, and
+  # covers every version-specific deploy role.
+  - name: Check the Kiali CR namespace allow-list
+    include_tasks: tasks/cr-namespace-allowlist.yml
+
+  - name: Only process Kiali CRs that are created in approved namespaces
+    fail:
+      msg: >-
+        The operator is forbidden from processing a Kiali CR in namespace [{{ ansible_operator_meta.namespace }}].
+        Approved namespaces: [{{ cr_allowed_namespaces_value }}]. To change this, set the
+        KIALI_CR_ALLOWED_NAMESPACES environment variable on the operator to a comma-separated
+        list of approved namespaces (or '**' to approve all namespaces).
+    when:
+    - not cr_namespace_approved
+
   - name: Kiali CR status
     debug:
       msg: "{{ _kiali_io_kiali.status }}"

@@ -47,6 +47,8 @@
                 value: "{{ manage_operator.allow_security_context_override | default('false') }}"
               - name: ALLOW_ALL_ACCESSIBLE_NAMESPACES
                 value: "true"
+              - name: KIALI_CR_ALLOWED_NAMESPACES
+                value: "{{ kiali.operator_cr_allowed_namespaces | default((([kiali.operator_namespace, cr_namespace]) + ([ossmconsole_cr_namespace] if ossmconsole_cr_namespace is defined else [])) | unique | join(',')) }}"
               - name: PROFILE_TASKS_TASK_OUTPUT_LIMIT
                 value: "100"
               - name: ANSIBLE_DEBUG_LOGS
