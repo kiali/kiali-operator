@@ -965,3 +965,100 @@
       - kiali_configmap.ai.consumption.prices_config_map | default('') | length == 0
       - pricing_volumes | length == 0
       fail_msg: "Default prices_config_map is empty; did not expect kiali-ai-pricing volume, found: {{ pricing_volumes }}"
+
+  # =========================================================================
+  # A Kiali CR created in a namespace that is not in the
+  # operator's KIALI_CR_ALLOWED_NAMESPACES allow-list must be rejected. The
+  # operator watches all namespaces (see molecule.yml) but, with the default
+  # allow-list, only approves its own namespace - so a Kiali CR in the
+  # built-in "default" namespace must fail reconciliation and install nothing.
+  # =========================================================================
+
+  - name: Create a Kiali CR in a namespace that is not in the allow-list
+    k8s:
+      state: present
+      definition:
+        apiVersion: kiali.io/v1alpha1
+        kind: Kiali
+        metadata:
+          name: kiali-not-allowed
+          namespace: default
+        spec:
+          auth:
+            strategy: anonymous
+          deployment:
+            # a distinct instance_name so no other gate (e.g. the duplicate
+            # instance name check) can fire first and produce a different error
+            instance_name: kiali-not-allowed
+            cluster_wide_access: true
+
+  - name: Wait for the rejected Kiali CR to report the allow-list failure
+    k8s_info:
+      api_version: kiali.io/v1alpha1
+      kind: Kiali
+      name: kiali-not-allowed
+      namespace: default
+    register: rejected_cr
+    until:
+    - rejected_cr is success
+    - rejected_cr | json_query('resources[*].status.conditions[?type==`Failure`].status') | flatten | join == 'True'
+    retries: "{{ wait_retries }}"
+    delay: 5
+
+  - name: Assert the CR status reports the allow-list rejection
+    vars:
+      failure_message: "{{ rejected_cr | json_query('resources[*].status.conditions[?type==`Failure`].message') | flatten | join(' ') }}"
+    assert:
+      that:
+      - failure_message is search('forbidden from processing a Kiali CR')
+      - failure_message is search('namespace \\[default\\]')
+      fail_msg: "The Kiali CR status must report the allow-list rejection; got: {{ failure_message }}"
+
+  - name: Get the ServiceAccount for the rejected CR (there should be none)
+    k8s_info:
+      api_version: v1
+      kind: ServiceAccount
+      namespace: default
+      name: kiali-not-allowed-service-account
+    register: rejected_sa
+
+  - name: Assert no ServiceAccount was created for the rejected CR
+    assert:
+      that:
+      - rejected_sa.resources | length == 0
+      fail_msg: "A ServiceAccount was created for a Kiali CR in a non-approved namespace"
+
+  - name: Get the Deployment for the rejected CR (there should be none)
+    k8s_info:
+      api_version: apps/v1
+      kind: Deployment
+      namespace: default
+      name: kiali-not-allowed
+    register: rejected_deployment
+
+  - name: Assert no Deployment was created for the rejected CR
+    assert:
+      that:
+      - rejected_deployment.resources | length == 0
+      fail_msg: "A Deployment was created for a Kiali CR in a non-approved namespace"
+
+  - name: Delete the rejected Kiali CR (it must be deletable - the allow-list gate must not block removal)
+    k8s:
+      state: absent
+      api_version: kiali.io/v1alpha1
+      kind: Kiali
+      name: kiali-not-allowed
+      namespace: default
+
+  - name: Wait for the rejected Kiali CR to be fully removed
+    k8s_info:
+      api_version: kiali.io/v1alpha1
+      kind: Kiali
+      name: kiali-not-allowed
+      namespace: default
+    register: deleted_cr
+    until:
+    - deleted_cr is success
+    - deleted_cr.resources | length == 0
+    retries: "{{ wait_retries }}"
+    delay: 5
