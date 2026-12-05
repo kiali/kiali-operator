@@ -1360,13 +1360,27 @@
 # We do this by checking the processed_resources_dict created by process-resources.yml task. If there is a map key
 # with the kind (ConfigMap) with the name of our config map appended to it ("-" + the kiali instanance name) see if that config map changed.
 # If it did, we need to restart the kiali pod so it can re-read the new config.
+# Note: we must patch only the last-updated annotation rather than re-apply the full Deployment object.
+# The full object would have to be read from the operator cache first, and its (possibly stale) resourceVersion
+# can cause the API server to reject the update with a 409 Conflict if the Deployment was modified in the meantime.
+# A strategic merge patch of just the annotation carries no resourceVersion and thus cannot hit that race.
 - name: Force the Kiali pod to restart if necessary
   vars:
     keyname: "{{ 'ConfigMap-' + kiali_vars.deployment.instance_name }}"
-    updated_deployment: "{{ lookup(k8s_plugin, resource_name=kiali_vars.deployment.instance_name, namespace=kiali_vars.deployment.namespace, api_version='apps/v1', kind='Deployment') | combine({'spec': {'template': {'metadata': {'annotations': {'operator.kiali.io/last-updated': lookup('pipe','date') }}}}}, recursive=True) }}"
   k8s:
     state: "present"
-    definition: "{{ updated_deployment }}"
+    merge_type: "strategic-merge"
+    definition:
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: "{{ kiali_vars.deployment.instance_name }}"
+        namespace: "{{ kiali_vars.deployment.namespace }}"
+      spec:
+        template:
+          metadata:
+            annotations:
+              operator.kiali.io/last-updated: "{{ lookup('pipe','date') }}"
   when:
   - kiali_vars.deployment.remote_cluster_resources_only|bool== False
   - deployment_is_new == False
