@@ -12,6 +12,31 @@
     debug:
       msg: "CR: name={{ ansible_operator_meta.name }}, namespace={{ ansible_operator_meta.namespace }}"
 
+  # A Kiali CR in an unapproved namespace is not processed by this operator.
+  # Skip reconciliation and return success immediately so Kubernetes can finish
+  # deleting the CR; in particular, never run the remove role for it, because the
+  # remove role deletes cluster-scoped resources by instance name and could remove
+  # the permissions of a working installation that happens to share the instance
+  # name.
+  - ignore_errors: yes
+    name: Check the Kiali CR namespace allow-list
+    include_tasks: tasks/cr-namespace-allowlist.yml
+
+  - ignore_errors: yes
+    name: Report that removal of the unapproved Kiali CR is skipped
+    debug:
+      msg: >-
+        The Kiali CR in namespace [{{ ansible_operator_meta.namespace }}] is not in an approved
+        namespace [{{ cr_allowed_namespaces_value }}]; skipping reconciliation - nothing
+        will be removed.
+    when:
+    - not cr_namespace_approved
+
+  - name: Stop processing the removal of the unapproved Kiali CR
+    meta: end_play
+    when:
+    - not cr_namespace_approved
+
   - ignore_errors: yes
     name: Playbook start time
     set_fact:

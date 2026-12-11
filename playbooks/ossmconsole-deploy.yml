@@ -10,6 +10,42 @@
   - debug:
       msg: "CR: name={{ ansible_operator_meta.name }}, namespace={{ ansible_operator_meta.namespace }}"
 
+  # Only process OSSMConsole CRs created in approved namespaces. This check runs
+  # before any installation and covers every version-specific deploy role. The
+  # same allow-list governs where both Kiali and OSSMConsole CRs may live.
+  - name: Check the OSSMConsole CR namespace allow-list
+    include_tasks: tasks/cr-namespace-allowlist.yml
+
+  - name: Only process OSSMConsole CRs that are created in approved namespaces
+    fail:
+      msg: >-
+        The operator is forbidden from processing an OSSMConsole CR in namespace [{{ ansible_operator_meta.namespace }}].
+        Approved namespaces: [{{ cr_allowed_namespaces_value }}]. To change this, set the
+        KIALI_CR_ALLOWED_NAMESPACES environment variable on the operator to a comma-separated
+        list of approved namespaces (or '**' to approve all namespaces).
+    when:
+    - not cr_namespace_approved
+
+  # The shared console plugin is controlled by the oldest OSSMConsole CR, but only
+  # CRs in approved namespaces are eligible: an unapproved CR still exists as an
+  # object even though the operator rejects it, and a cluster-wide oldest-CR check
+  # would otherwise let it control - or block - the plugin. The version-specific
+  # roles skip their own selection when this playbook has already determined the
+  # controlling CR. Identify the controlling CR with the same shared task the
+  # remove playbook uses, and never fail open: if the owner cannot be identified,
+  # no plugin changes are made.
+  - name: Identify the controlling OSSMConsole CR
+    include_tasks: tasks/ossmconsole-controlling-cr.yml
+
+  - name: Fail the reconcile when the controlling OSSMConsole CR cannot be identified
+    fail:
+      msg: >-
+        Could not identify the controlling OSSMConsole CR (the CR list request failed or
+        returned no eligible CRs after retries). No plugin changes were made; the
+        reconcile will be retried.
+    when:
+    - not ossmconsole_owner_identified
+
   - name: Playbook start time
     set_fact:
       playbook_time_start: "{{ '%Y-%m-%d %H:%M:%S' | strftime }}"

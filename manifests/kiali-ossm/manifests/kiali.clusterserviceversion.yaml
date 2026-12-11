@@ -346,6 +346,8 @@ spec:
                   value: "false"
                 - name: ALLOW_ALL_ACCESSIBLE_NAMESPACES
                   value: "true"
+                - name: KIALI_CR_ALLOWED_NAMESPACES
+                  value: ""
                 - name: ACCESSIBLE_NAMESPACES_LABEL
                   value: "maistra.io/member-of"
                 - name: OSSMC_SKIP_VERSION_CHECK

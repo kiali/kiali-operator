@@ -12,6 +12,54 @@
     debug:
       msg: "CR: name={{ ansible_operator_meta.name }}, namespace={{ ansible_operator_meta.namespace }}"
 
+  # An OSSMConsole CR in an unapproved namespace is not processed by this operator.
+  # Skip reconciliation and return success immediately so Kubernetes can finish
+  # deleting the CR; in particular, never run the remove role for it, because that
+  # could disable the shared console plugin that a working, approved installation
+  # controls.
+  - ignore_errors: yes
+    name: Check the OSSMConsole CR namespace allow-list
+    include_tasks: tasks/cr-namespace-allowlist.yml
+
+  - ignore_errors: yes
+    name: Report that removal of the unapproved OSSMConsole CR is skipped
+    debug:
+      msg: >-
+        The OSSMConsole CR in namespace [{{ ansible_operator_meta.namespace }}] is not in an approved
+        namespace [{{ cr_allowed_namespaces_value }}]; skipping reconciliation - nothing
+        will be removed.
+    when:
+    - not cr_namespace_approved
+
+  - name: Stop processing the removal of the unapproved OSSMConsole CR
+    meta: end_play
+    when:
+    - not cr_namespace_approved
+
+  # Only CRs in approved namespaces are eligible to control the shared console
+  # plugin (see the deploy playbook). Identify the controlling CR with the same
+  # shared task the deploy playbook uses, and never fail open: if the owner cannot
+  # be identified, cleanup is skipped so the shared plugin is left alone, and the
+  # finalizer still succeeds so the CR can be deleted.
+  - name: Identify the controlling OSSMConsole CR
+    include_tasks: tasks/ossmconsole-controlling-cr.yml
+
+  - ignore_errors: yes
+    name: Report that cleanup was skipped because the controlling CR could not be identified
+    debug:
+      msg: >-
+        Could not identify the controlling OSSMConsole CR (the CR list request failed or
+        returned no eligible CRs after retries). Skipping cleanup so the shared console
+        plugin is left alone; an administrator may need to remove any leftover plugin
+        resources manually.
+    when:
+    - not ossmconsole_owner_identified
+
+  - name: Stop processing the removal because the controlling CR could not be identified
+    meta: end_play
+    when:
+    - not ossmconsole_owner_identified
+
   - ignore_errors: yes
     name: Playbook start time
     set_fact:
