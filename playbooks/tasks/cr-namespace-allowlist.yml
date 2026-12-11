@@ -1,0 +1,45 @@
+# Shared namespace allow-list check, included by all four global playbooks
+# (Kiali and OSSMConsole, deploy and remove). The operator grants powerful
+# permissions based on CR content, so it must not act on a CR created in a
+# namespace no administrator approved - notably a CR created by a tenant user
+# whose only privilege is the built-in 'edit' role in their own namespace
+# (which OLM grants CR creation rights to via its auto-generated aggregated
+# edit ClusterRole).
+#
+# The allow-list is configured with the KIALI_CR_ALLOWED_NAMESPACES environment
+# variable and governs where both Kiali and OSSMConsole CRs may live:
+#   - unset or empty: only the operator's own namespace (POD_NAMESPACE) is
+#     approved (the secure default)
+#   - '**': all namespaces are approved (only for clusters where solely
+#     trusted users can create CRs)
+#   - otherwise: a comma-separated list of approved namespace names
+#
+# This include sets, for the CR currently being processed:
+#   - cr_namespace_approved: true when the CR's namespace is approved
+#   - cr_allowed_namespaces_value: the configured value, for messages
+#   - cr_all_namespaces_allowed: true when every namespace is approved
+#   - cr_allowed_namespaces_list: the approved namespaces as a trimmed list
+#     (empty when every namespace is approved)
+# The CR identity comes from ansible_operator_meta, supplied by the Operator SDK
+# and by the local dev inventories.
+- name: Determine the allow-list of namespaces whose CRs the operator will process
+  set_fact:
+    cr_allowed_namespaces_value: "{{ lookup('env', 'KIALI_CR_ALLOWED_NAMESPACES') | default('', True) | trim }}"
+
+- name: Default the allow-list to the operator's own namespace when it is not explicitly set
+  set_fact:
+    cr_allowed_namespaces_value: "{{ lookup('env', 'POD_NAMESPACE') }}"
+  when:
+  - cr_allowed_namespaces_value | length == 0
+
+- name: Determine if every namespace is approved
+  set_fact:
+    cr_all_namespaces_allowed: "{{ cr_allowed_namespaces_value == '**' }}"
+
+- name: Determine the list of approved namespaces
+  set_fact:
+    cr_allowed_namespaces_list: "{{ [] if cr_all_namespaces_allowed else (cr_allowed_namespaces_value.split(',') | map('trim') | list) }}"
+
+- name: Determine if the CR namespace is approved
+  set_fact:
+    cr_namespace_approved: "{{ cr_all_namespaces_allowed or ansible_operator_meta.namespace in cr_allowed_namespaces_list }}"
