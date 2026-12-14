@@ -1,0 +1,21 @@
+{% if kiali_vars.deployment.cluster_wide_access == False %}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ kiali_vars.deployment.instance_name }}-{{ kiali_vars.deployment.namespace }}-cluster-scoped-permissions
+  labels: {{ kiali_resource_metadata_labels }}
+rules:
+# Read the mutatingwebhookconfigurations that feed the Istio revision tags.
+- apiGroups: ["admissionregistration.k8s.io"]
+  resources:
+  - mutatingwebhookconfigurations
+  verbs:
+  - list
+# Header auth uses TokenReview to verify the token injected by the auth proxy and resolve the user identity.
+- apiGroups: ["authentication.k8s.io"]
+  resources:
+  - tokenreviews
+  verbs:
+  - create
+{% endif %}

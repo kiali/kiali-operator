@@ -1,0 +1,46 @@
+# The Kiali service account gets its cluster-scoped permissions in
+# non-cluster-wide-access mode through the cluster-scoped-permissions
+# ClusterRole and ClusterRoleBinding: read access to
+# mutatingwebhookconfigurations (used for istio revision tags) and create
+# access to tokenreviews (used to verify user tokens for the Kiali-User
+# audit header and AI identity resolution). A transition to cluster-wide
+# access must remove them so nothing outlives the configuration that
+# created it.
+# Pass in var "cluster_scoped_permissions_rbac_should_exist" (default true)
+# to assert presence (non-CWA stages) or absence (after the CWA transition).
+- name: Get the cluster-scoped-permissions cluster role
+  vars:
+    instance_name: "{{ kiali.instance_name | default('kiali') }}"
+  k8s_info:
+   api_version: rbac.authorization.k8s.io/v1
+   kind: ClusterRole
+   name: "{{ instance_name }}-{{ kiali.install_namespace }}-cluster-scoped-permissions"
+  register: cluster_scoped_permissions_clusterrole
+
+- name: Assert that the cluster-scoped-permissions cluster role exists or not, as expected
+  assert:
+    that: "{{ cluster_scoped_permissions_clusterrole.resources | length == (1 if (cluster_scoped_permissions_rbac_should_exist | default(true) | bool) else 0) }}"
+    fail_msg: "The cluster-scoped-permissions cluster role {{ 'does not exist' if (cluster_scoped_permissions_rbac_should_exist | default(true) | bool) else 'still exists' }}"
+
+- name: Get the cluster-scoped-permissions cluster role binding
+  vars:
+    instance_name: "{{ kiali.instance_name | default('kiali') }}"
+  k8s_info:
+   api_version: rbac.authorization.k8s.io/v1
+   kind: ClusterRoleBinding
+   name: "{{ instance_name }}-{{ kiali.install_namespace }}-cluster-scoped-permissions"
+  register: cluster_scoped_permissions_clusterrolebinding
+
+- name: Assert that the cluster-scoped-permissions cluster role binding exists or not, as expected
+  assert:
+    that: "{{ cluster_scoped_permissions_clusterrolebinding.resources | length == (1 if (cluster_scoped_permissions_rbac_should_exist | default(true) | bool) else 0) }}"
+    fail_msg: "The cluster-scoped-permissions cluster role binding {{ 'does not exist' if (cluster_scoped_permissions_rbac_should_exist | default(true) | bool) else 'still exists' }}"
+
+# When the ClusterRole exists, it must grant the tokenreviews create that
+# non-CWA installs need for TokenReview - a namespaced Role cannot grant it.
+- name: Assert the cluster-scoped-permissions cluster role grants tokenreviews create
+  assert:
+    that:
+    - cluster_scoped_permissions_clusterrole.resources[0].rules | map(attribute='resources') | flatten | select('equalto', 'tokenreviews') | list | length > 0
+    - cluster_scoped_permissions_clusterrole.resources[0].rules | map(attribute='verbs') | flatten | select('equalto', 'create') | list | length > 0
+  when: cluster_scoped_permissions_rbac_should_exist | default(true) | bool
