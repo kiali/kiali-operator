@@ -4,7 +4,7 @@
 # are correctly mirrored in the operator's own permissions (CSV files and helm chart).
 # This ensures the operator has the necessary permissions to create the Kiali Server roles.
 
-set -uo pipefail
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -25,7 +25,7 @@ ERRORS=0
 
 log_error() {
     echo -e "${RED}ERROR:${NC} $1" >&2
-    ((ERRORS++))
+    ((ERRORS+=1))
 }
 
 log_success() {
@@ -56,124 +56,73 @@ detect_repository_type() {
     fi
 }
 
-# Extract permissions from Kiali Server role templates
-extract_kiali_server_permissions() {
-    local template_file="$1"
+# Compare the union of conditional rules so every install mode is covered.
+extract_permissions() {
+    local source_file="$1"
     local output_file="$2"
+    local source_type="$3"
 
-    log_info "Extracting permissions from ${template_file}"
-
-    # Direct extraction to simplified format: apiGroup:resource:verb
-    sed -e 's/{%.*%}//g' -e 's/{{.*}}//g' "${template_file}" | \
-    python3 -c "
-import yaml
+    log_info "Extracting permissions from ${source_file}"
+    python3 - "${source_file}" "${source_type}" <<'PYTHON' | sort -u > "${output_file}"
+from pathlib import Path
+import re
 import sys
 
-try:
-    doc = yaml.safe_load(sys.stdin)
-    if doc and 'rules' in doc:
-        for rule in doc['rules']:
-            if 'apiGroups' in rule and 'resources' in rule and 'verbs' in rule:
-                api_groups = rule['apiGroups'] if rule['apiGroups'] else ['']
-                resources = rule['resources'] if rule['resources'] else []
-                verbs = rule['verbs'] if rule['verbs'] else []
-
-                for ag in api_groups:
-                    for res in resources:
-                        for verb in verbs:
-                            # Include wildcard resources for important API groups like Istio
-                            is_important_wildcard = (res == '*' and any(ag.endswith(suffix) for suffix in [
-                                'istio.io', 'k8s.io'
-                            ]))
-                            if (res != '*' or is_important_wildcard) and not res.startswith('{{') and not res.startswith('{%'):
-                                print(f'{ag}:{res}:{verb}')
-except Exception:
-    pass
-" | sort | uniq > "${output_file}"
-}
-
-# Extract permissions from CSV files
-extract_csv_permissions() {
-    local csv_file="$1"
-    local output_file="$2"
-
-    log_info "Extracting permissions from ${csv_file}"
-
-    # Direct extraction to simplified format: apiGroup:resource:verb
-    python3 -c "
 import yaml
-import sys
 
-try:
-    with open('${csv_file}', 'r') as f:
-        doc = yaml.safe_load(f)
-        if doc and 'spec' in doc and 'install' in doc['spec'] and 'spec' in doc['spec']['install']:
-            cluster_perms = doc['spec']['install']['spec'].get('clusterPermissions', [])
-            if cluster_perms and len(cluster_perms) > 0:
-                rules = cluster_perms[0].get('rules', [])
-                for rule in rules:
-                    if 'apiGroups' in rule and 'resources' in rule and 'verbs' in rule:
-                        api_groups = rule['apiGroups'] if rule['apiGroups'] else ['']
-                        resources = rule['resources'] if rule['resources'] else []
-                        verbs = rule['verbs'] if rule['verbs'] else []
+path = Path(sys.argv[1])
+source = path.read_text()
+if sys.argv[2] == 'template':
+    # Preserve the YAML from every branch, stripping Jinja and Helm directives and comments.
+    source = re.sub(r'{#.*?#}|{{-?\s*/\*.*?\*/\s*-?}}|{%.*?%}|{{.*?}}', '', source, flags=re.DOTALL)
 
-                        for ag in api_groups:
-                            for res in resources:
-                                for verb in verbs:
-                                    # Include wildcard resources for important API groups like Istio
-                                    is_important_wildcard = (res == '*' and any(ag.endswith(suffix) for suffix in [
-                                        'istio.io', 'k8s.io'
-                                    ]))
-                                    if (res != '*' or is_important_wildcard) and not res.startswith('{{') and not res.startswith('{%'):
-                                        print(f'{ag}:{res}:{verb}')
-except Exception:
-    pass
-" | sort | uniq > "${output_file}"
+# Every document is scanned so a template emitting multiple objects is not
+# silently half-parsed; documents without rules (bindings, deployments)
+# contribute nothing.
+rules = []
+for document in yaml.safe_load_all(source):
+    if not document:
+        continue
+    if sys.argv[2] == 'csv':
+        rules.extend(document['spec']['install']['spec']['clusterPermissions'][0]['rules'])
+    else:
+        rules.extend(document.get('rules') or [])
+
+for rule in rules:
+    if 'nonResourceURLs' in rule:
+        continue
+    for group in rule['apiGroups']:
+        for resource in rule['resources']:
+            if resource == '*' and not group.endswith(('istio.io', 'k8s.io')):
+                continue
+            for verb in rule['verbs']:
+                print(f'{group}:{resource}:{verb}')
+PYTHON
+    if [[ ! -s "${output_file}" ]]; then
+        log_error "No resource permissions extracted from ${source_file}"
+        exit 1
+    fi
 }
 
-# Extract permissions from Helm chart
-extract_helm_permissions() {
-    local helm_file="$1"
-    local output_file="$2"
+# Extract a set of server-side RBAC templates into one permissions file,
+# recording each template's extraction so failure reports can name the
+# template responsible for a missing permission.
+extract_server_templates() {
+    local template_dir="$1"
+    local perms_file="$2"
+    shift 2
 
-    log_info "Extracting permissions from ${helm_file}"
-
-    # Remove Helm templating and extract rules
-    sed -e 's/{{.*}}//g' -e 's/{%-.*-%}//g' -e '/^#/d' "${helm_file}" | \
-    python3 -c "
-import yaml
-import sys
-
-try:
-    doc = yaml.safe_load(sys.stdin)
-    if doc and 'rules' in doc:
-        for rule in doc['rules']:
-            if 'apiGroups' in rule and 'resources' in rule and 'verbs' in rule:
-                api_groups = rule['apiGroups'] if rule['apiGroups'] else ['']
-                resources = rule['resources'] if rule['resources'] else []
-                verbs = rule['verbs'] if rule['verbs'] else []
-
-                for ag in api_groups:
-                    for res in resources:
-                        for verb in verbs:
-                            # Include wildcard resources for important API groups like Istio
-                            is_important_wildcard = (res == '*' and any(ag.endswith(suffix) for suffix in [
-                                'istio.io', 'k8s.io'
-                            ]))
-                            if (res != '*' or is_important_wildcard) and not res.startswith('{{') and not res.startswith('{%'):
-                                print(f'{ag}:{res}:{verb}')
-except Exception:
-    pass
-" | sort | uniq > "${output_file}"
-}
-
-# Normalize permissions for comparison
-normalize_permissions() {
-    local input_file="$1"
-    local output_file="$2"
-
-    # Since extraction functions already output in normalized format, just copy the file
-    cp "${input_file}" "${output_file}"
+    > "${perms_file}"
+    local template
+    for template in "$@"; do
+        local one_file="${TEMP_DIR}/$(echo "${template}" | tr '/' '_').perms"
+        extract_permissions "${template_dir}/${template}" "${one_file}" template
+        echo "${template}:${one_file}" >> "${TEMP_DIR}/server_templates.list"
+        cat "${one_file}" >> "${perms_file}"
+    done
+    # The set file feeds comm directly (upstream comparison), so it must be
+    # globally sorted, not just per template.
+    sort -u -o "${perms_file}" "${perms_file}"
 }
 
 # Compare two permission sets and store results
@@ -204,28 +153,42 @@ report_results() {
     while IFS=':' read -r name2 missing_count missing_file; do
         if [[ ${missing_count} -gt 0 ]]; then
             log_error "Missing permissions in ${name2} (found in Kiali-Server):"
-            # Group permissions by API group and resource, then collect verbs
-            python3 -c "
+            # Group permissions by API group and resource, then collect verbs,
+            # naming the server template that carries each missing permission.
+            python3 - "${missing_file}" "${TEMP_DIR}/server_templates.list" <<'PYTHON'
 import sys
 from collections import defaultdict
 
+missing_file, templates_file = sys.argv[1], sys.argv[2]
+
+# Per-template permission sets, to report which template needs each permission
+templates = []
+with open(templates_file) as f:
+    for line in f:
+        line = line.strip()
+        if not line:
+            continue
+        name, path = line.split(':', 1)
+        with open(path) as template_file:
+            templates.append((name, set(filter(None, template_file.read().splitlines()))))
+
 # Group permissions by api:resource
 grouped = defaultdict(set)
-with open('${missing_file}', 'r') as f:
+with open(missing_file) as f:
     for line in f:
         line = line.strip()
         if line:
             parts = line.split(':')
             if len(parts) == 3:
                 api_group, resource, verb = parts
-                key = f'{api_group}:{resource}'
-                grouped[key].add(verb)
+                grouped[f'{api_group}:{resource}'].add(verb)
 
-# Output grouped permissions
+# Output grouped permissions with the templates that introduced them
 for api_resource, verbs in sorted(grouped.items()):
     verb_list = ','.join(sorted(verbs))
-    print(f'  - {api_resource} [{verb_list}]')
-"
+    sources = [name for name, perms in templates if any(f'{api_resource}:{verb}' in perms for verb in verbs)]
+    print(f'  - {api_resource} [{verb_list}] (from: {", ".join(sources)})')
+PYTHON
             echo
         else
             log_success "Kiali-Server and ${name2} permissions match (all required permissions present)"
@@ -256,25 +219,34 @@ main() {
         fi
     done
 
-    # Define file paths based on repository type
-    local kiali_k8s_role=""
-    local kiali_os_role=""
+    # Server-side RBAC templates the operator renders for the Kiali service
+    # account. Every template is extracted (union of conditional rule
+    # branches) so the operator's own RBAC is verified against everything it
+    # may grant in any install mode. The kubernetes set is compared against
+    # the upstream CSV (community, no OpenShift rules); the union of both sets
+    # is compared against the OSSM CSV and the operator helm chart.
+    local template_dir=""
+    local k8s_templates=()
+    local os_templates=()
     local kiali_ossm_csv=""
     local kiali_upstream_csv=""
     local helm_chart=""
 
     if [[ "${REPO_TYPE}" == "helm-charts" ]]; then
         # Running from helm-charts repository - compare helm server vs helm operator
-        kiali_k8s_role="${ROOT_DIR}/kiali-server/templates/role.yaml"
-        kiali_os_role="${ROOT_DIR}/kiali-server/templates/role.yaml"  # Same file for both
+        template_dir="${ROOT_DIR}/kiali-server/templates"
+        k8s_templates=(role.yaml role-viewer.yaml cluster-scoped-permissions-clusterrole.yaml clusterrole-openshift.yaml)
+        os_templates=("${k8s_templates[@]}")  # Same set for both
         helm_chart="${ROOT_DIR}/kiali-operator/templates/clusterrole.yaml"
         # Skip CSV files when running from helm-charts
         kiali_ossm_csv=""
         kiali_upstream_csv=""
     else
-        # Running from kiali-operator repository - original behavior
-        kiali_k8s_role="${ROOT_DIR}/roles/default/kiali-deploy/templates/kubernetes/role.yaml"
-        kiali_os_role="${ROOT_DIR}/roles/default/kiali-deploy/templates/openshift/role.yaml"
+        # Running from kiali-operator repository - original behavior plus the
+        # viewer, cluster-scoped-permissions and openshift ClusterRole templates
+        template_dir="${ROOT_DIR}/roles/default/kiali-deploy/templates"
+        k8s_templates=(kubernetes/role.yaml kubernetes/role-viewer.yaml kubernetes/cluster-scoped-permissions-clusterrole.yaml)
+        os_templates=(openshift/role.yaml openshift/role-viewer.yaml openshift/cluster-scoped-permissions-clusterrole.yaml openshift/clusterrole-openshift.yaml)
         kiali_ossm_csv="${ROOT_DIR}/manifests/kiali-ossm/manifests/kiali.clusterserviceversion.yaml"
         helm_chart="${ROOT_DIR}/../helm-charts/kiali-operator/templates/clusterrole.yaml"
     fi
@@ -295,10 +267,11 @@ main() {
     fi
 
     # Check if required files exist
-    local required_files=("${kiali_k8s_role}")
-    if [[ "${kiali_os_role}" != "${kiali_k8s_role}" ]]; then
-        required_files+=("${kiali_os_role}")
-    fi
+    local required_files=()
+    local template
+    for template in "${k8s_templates[@]}" "${os_templates[@]}"; do
+        required_files+=("${template_dir}/${template}")
+    done
 
     # Add CSV files only for kiali-operator repo
     if [[ "${REPO_TYPE}" == "kiali-operator" ]]; then
@@ -334,26 +307,32 @@ main() {
     local upstream_csv_perms="${TEMP_DIR}/upstream_csv_perms.txt"
     local helm_perms="${TEMP_DIR}/helm_perms.txt"
 
-    extract_kiali_server_permissions "${kiali_k8s_role}" "${kiali_k8s_perms}"
-    if [[ "${kiali_os_role}" != "${kiali_k8s_role}" ]]; then
-        extract_kiali_server_permissions "${kiali_os_role}" "${kiali_os_perms}"
+    > "${TEMP_DIR}/server_templates.list"
+
+    extract_server_templates "${template_dir}" "${kiali_k8s_perms}" "${k8s_templates[@]}"
+    local k8s_templates_list
+    local os_templates_list
+    k8s_templates_list="$(IFS=,; echo "${k8s_templates[*]}")"
+    os_templates_list="$(IFS=,; echo "${os_templates[*]}")"
+    if [[ "${k8s_templates_list}" != "${os_templates_list}" ]]; then
+        extract_server_templates "${template_dir}" "${kiali_os_perms}" "${os_templates[@]}"
     else
-        # Use same permissions for both when it's the same file
+        # Use same permissions for both when it's the same set
         cp "${kiali_k8s_perms}" "${kiali_os_perms}"
     fi
 
     # Extract CSV permissions only for kiali-operator repo
     if [[ "${REPO_TYPE}" == "kiali-operator" ]]; then
         if [[ -n "${kiali_ossm_csv}" ]]; then
-            extract_csv_permissions "${kiali_ossm_csv}" "${ossm_csv_perms}"
+            extract_permissions "${kiali_ossm_csv}" "${ossm_csv_perms}" csv
         fi
         if [[ -n "${kiali_upstream_csv}" ]]; then
-            extract_csv_permissions "${kiali_upstream_csv}" "${upstream_csv_perms}"
+            extract_permissions "${kiali_upstream_csv}" "${upstream_csv_perms}" csv
         fi
     fi
 
     if [[ "${check_helm_chart}" == "true" ]]; then
-        extract_helm_permissions "${helm_chart}" "${helm_perms}"
+        extract_permissions "${helm_chart}" "${helm_perms}" template
     fi
 
     # Combine Kiali server permissions (union of k8s and openshift)

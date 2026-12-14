@@ -45,6 +45,12 @@
     - cluster_scoped_permissions_clusterrole.resources[0].rules | map(attribute='verbs') | flatten | select('equalto', 'create') | list | length > 0
   when: cluster_scoped_permissions_rbac_should_exist | default(true) | bool
 
+- name: Assert the restricted ClusterRole omits GatewayClasses
+  assert:
+    that:
+    - "'gatewayclasses' not in (cluster_scoped_permissions_clusterrole.resources[0].rules | map(attribute='resources') | flatten)"
+  when: cluster_scoped_permissions_rbac_should_exist | default(true) | bool
+
 # Effective permission check. The assertions above prove the objects exist
 # and carry the right rules, but only the API server can confirm the whole
 # RBAC chain (ClusterRole + ClusterRoleBinding) actually grants the deployed

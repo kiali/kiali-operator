@@ -12,6 +12,12 @@
     that: "{{ clusterroles.resources | length == 1 }}"
     fail_msg: "The kiali-viewer cluster role does not exist"
 
+- name: Assert the read-only viewer cluster role carries the cluster-scoped resource rules
+  assert:
+    that:
+    - "{{ clusterroles.resources[0].rules | map(attribute='resources') | flatten | intersect(['gatewayclasses', 'mutatingwebhookconfigurations', 'tokenreviews']) | length == 3 }}"
+    fail_msg: "The read-only viewer cluster role is missing rules for cluster-scoped resources - it must keep gatewayclasses, mutatingwebhookconfigurations and tokenreviews in CWA mode"
+
 - name: Get cluster role binding
   vars:
     instance_name: "{{ kiali.instance_name | default('kiali') }}"
