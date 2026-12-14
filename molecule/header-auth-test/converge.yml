@@ -332,3 +332,47 @@
     assert:
       that:
       - step10_response.json | length > 0
+
+  # BEGIN KIALI-USER SPOOF TEST
+  # The Kiali-User header is server-internal - Kiali sets it from the subject
+  # verified via TokenReview. A client-supplied copy of the header must never
+  # influence access control. Send a request with an invalid bearer token
+  # (TokenReview will fail) while spoofing the header with the name of a user
+  # that is in the chat allowlist. The spoofed identity must not be honored,
+  # so the chat feature must not be reported as allowed for this request.
+  - name: "Step 11: Request /api/config with a spoofed Kiali-User header and an invalid token"
+    uri:
+      url: "{{ kiali_base_url }}/api/config"
+      headers:
+        Authorization: "Bearer invalid-token-not-a-real-credential"
+        Kiali-User: "admin@example.com"
+      return_content: yes
+      validate_certs: false
+    register: step11_response
+
+  - name: "Step 11: Assert the spoofed user was not honored"
+    assert:
+      that:
+      - step11_response.json.ai.enabled == true
+      - step11_response.json.ai.chat.enabled == true
+      - step11_response.json.ai.chat.allowed == false
+
+  # Positive control: with a valid token and no spoofed header, the verified
+  # subject (admin@example.com) is in the allowlist, so the chat feature must
+  # be reported as allowed. This proves the allowlist itself works, so the
+  # previous negative assert is not vacuous.
+  - name: "Step 12: Request /api/config with a valid token and no spoofed header"
+    uri:
+      url: "{{ kiali_base_url }}/api/config"
+      headers:
+        Authorization: "Bearer {{ bearer_token }}"
+      return_content: yes
+      validate_certs: false
+    register: step12_response
+
+  - name: "Step 12: Assert the verified user is allowed to use chat"
+    assert:
+      that:
+      - step12_response.json.ai.enabled == true
+      - step12_response.json.ai.chat.enabled == true
+      - step12_response.json.ai.chat.allowed == true

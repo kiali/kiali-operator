@@ -75,11 +75,13 @@ rules:
   - get
   - list
   - watch
+{% if kiali_vars.deployment.cluster_wide_access == True %}
 - apiGroups: ["authentication.k8s.io"]
   resources:
   - tokenreviews
   verbs:
   - create
+{% endif %}
 - apiGroups: ["admissionregistration.k8s.io"]
   resources:
   - mutatingwebhookconfigurations

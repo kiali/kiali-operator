@@ -4,6 +4,26 @@ metadata:
   name: kiali
 spec:
   version: {{ kiali.spec_version }}
+  # The chat allowlist gives the Kiali-User spoof test an observable: the
+  # /api/config endpoint reports ai.chat.allowed based on the identity
+  # resolved from the Kiali-User header. The mock provider exists only to
+  # satisfy chat config validation; it is never called.
+  ai:
+    enabled: true
+    chat:
+      allowed_users:
+      - admin@example.com
+      default_provider: mock
+      enabled: true
+      providers:
+      - default_model: mock-model
+        enabled: true
+        key: mock-key
+        models:
+        - enabled: true
+          name: mock-model
+        name: mock
+        type: openai
   auth:
     strategy: header
   deployment:
