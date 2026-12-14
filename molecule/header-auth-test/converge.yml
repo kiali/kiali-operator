@@ -336,15 +336,17 @@
   # BEGIN KIALI-USER SPOOF TEST
   # The Kiali-User header is server-internal - Kiali sets it from the subject
   # verified via TokenReview. A client-supplied copy of the header must never
-  # influence access control. Send a request with an invalid bearer token
-  # (TokenReview will fail) while spoofing the header with the name of a user
-  # that is in the chat allowlist. The spoofed identity must not be honored,
-  # so the chat feature must not be reported as allowed for this request.
-  - name: "Step 11: Request /api/config with a spoofed Kiali-User header and an invalid token"
+  # influence access control. Send a request with a self-crafted bearer token
+  # (TokenReview will fail; the JWT parses and its sub names an allowlisted
+  # user, but the signature is never valid) while spoofing the header with
+  # the name of a user that is in the chat allowlist. Neither the spoofed
+  # header nor the unverified JWT sub claim may be honored, so the chat
+  # feature must not be reported as allowed for this request.
+  - name: "Step 11: Request /api/config with a spoofed Kiali-User header and an unverified JWT"
     uri:
       url: "{{ kiali_base_url }}/api/config"
       headers:
-        Authorization: "Bearer invalid-token-not-a-real-credential"
+        Authorization: "Bearer eyJhbGciOiAiSFMyNTYiLCAidHlwIjogIkpXVCJ9.eyJzdWIiOiAiYWRtaW5AZXhhbXBsZS5jb20ifQ.Zm9yZ2VkLXNpZ25hdHVyZS1ub3QtdmVyaWZpZWQ"
         Kiali-User: "admin@example.com"
       return_content: yes
       validate_certs: false
