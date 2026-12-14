@@ -44,3 +44,30 @@
     - cluster_scoped_permissions_clusterrole.resources[0].rules | map(attribute='resources') | flatten | select('equalto', 'tokenreviews') | list | length > 0
     - cluster_scoped_permissions_clusterrole.resources[0].rules | map(attribute='verbs') | flatten | select('equalto', 'create') | list | length > 0
   when: cluster_scoped_permissions_rbac_should_exist | default(true) | bool
+
+# Effective permission check. The assertions above prove the objects exist
+# and carry the right rules, but only the API server can confirm the whole
+# RBAC chain (ClusterRole + ClusterRoleBinding) actually grants the deployed
+# Kiali service account permission to create TokenReviews in non-CWA installs.
+- name: Ask the API server whether the Kiali service account can create tokenreviews
+  vars:
+    instance_name: "{{ kiali.instance_name | default('kiali') }}"
+  k8s:
+    state: present
+    definition:
+      apiVersion: authorization.k8s.io/v1
+      kind: SubjectAccessReview
+      spec:
+        user: "system:serviceaccount:{{ kiali.install_namespace }}:{{ instance_name }}-service-account"
+        resourceAttributes:
+          group: authentication.k8s.io
+          resource: tokenreviews
+          verb: create
+  register: tokenreview_permission
+
+- name: Assert the Kiali service account is allowed to create tokenreviews
+  assert:
+    that:
+    - tokenreview_permission.result.status.allowed | bool
+    fail_msg: "The Kiali service account cannot create tokenreviews - the cluster-scoped-permissions ClusterRole or its ClusterRoleBinding is not effective"
+  when: cluster_scoped_permissions_rbac_should_exist | default(true) | bool
