@@ -91,11 +91,20 @@ for document in yaml.safe_load_all(source):
 for rule in rules:
     if 'nonResourceURLs' in rule:
         continue
-    for group in rule['apiGroups']:
-        for resource in rule['resources']:
+    groups = rule.get('apiGroups') or []
+    resources = rule.get('resources') or []
+    verbs = rule.get('verbs') or []
+    # A rule whose fields the tag-stripping left empty or unresolvable (a
+    # field that was only a template tag) fails loudly with a named rule
+    # rather than crashing on None or silently dropping its permissions.
+    if not (groups and resources and verbs) or None in groups or None in resources or None in verbs:
+        print(f'ERROR: rule with missing or empty apiGroups/resources/verbs in {path}: {rule}', file=sys.stderr)
+        sys.exit(1)
+    for group in groups:
+        for resource in resources:
             if resource == '*' and not group.endswith(('istio.io', 'k8s.io')):
                 continue
-            for verb in rule['verbs']:
+            for verb in verbs:
                 print(f'{group}:{resource}:{verb}')
 PYTHON
     if [[ ! -s "${output_file}" ]]; then
@@ -196,12 +205,14 @@ PYTHON
     done < "${TEMP_DIR}/comparison_results"
 }
 
-# Find the latest kiali-upstream version
+# Find the latest kiali-upstream version. The trailing "|| true" keeps
+# set -e/pipefail from aborting on an empty match or a missing directory -
+# an empty result is handled by the caller's not-found message.
 find_latest_upstream_version() {
     find "${ROOT_DIR}/manifests/kiali-upstream" -maxdepth 1 -type d -name "[0-9]*" | \
     grep -E '/[0-9]+\.[0-9]+\.[0-9]+$' | \
     sort -V | \
-    tail -1
+    tail -1 || true
 }
 
 main() {
