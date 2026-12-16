@@ -20,6 +20,28 @@
   with_items:
   - "{{ roles.results }}"
 
+- name: Assert the read-only viewer role carries no cluster-scoped resource rules
+  assert:
+    that:
+    - "{{ item.resources[0].rules | map(attribute='resources') | flatten | intersect(['gatewayclasses', 'mutatingwebhookconfigurations', 'tokenreviews']) | length == 0 }}"
+    fail_msg: "The read-only viewer role carries rules for cluster-scoped resources a namespaced Role cannot grant: {{ item.resources[0].rules | map(attribute='resources') | flatten | intersect(['gatewayclasses', 'mutatingwebhookconfigurations', 'tokenreviews']) }}"
+  with_items:
+  - "{{ roles.results }}"
+
+# The viewer rule split (GatewayClasses into its own CWA-conditional rule) must
+# not take the namespaced Gateway API reads with it - restricted installs keep them.
+- name: Assert the read-only viewer role keeps the namespaced Gateway API reads
+  vars:
+    gateway_api_resources: "{{ item.resources[0] | json_query('rules[?contains(apiGroups, `gateway.networking.k8s.io`)].resources[]') | default([], true) | unique | sort }}"
+    gateway_api_verbs: "{{ item.resources[0] | json_query('rules[?contains(apiGroups, `gateway.networking.k8s.io`)].verbs') | default([], true) | map('sort') | unique }}"
+  assert:
+    that:
+    - "{{ gateway_api_resources == ['gateways', 'grpcroutes', 'httproutes', 'referencegrants', 'tcproutes', 'tlsroutes', 'udproutes'] }}"
+    - "{{ gateway_api_verbs == [['get', 'list', 'watch']] }}"
+    fail_msg: "The read-only viewer role is missing namespaced Gateway API reads - resources: {{ gateway_api_resources }}, verbs: {{ gateway_api_verbs }}"
+  with_items:
+  - "{{ roles.results }}"
+
 - name: Get role binding
   vars:
     instance_name: "{{ kiali.instance_name | default('kiali') }}"

@@ -36,19 +36,25 @@
     that: "{{ cluster_scoped_permissions_clusterrolebinding.resources | length == (1 if (cluster_scoped_permissions_rbac_should_exist | default(true) | bool) else 0) }}"
     fail_msg: "The cluster-scoped-permissions cluster role binding {{ 'does not exist' if (cluster_scoped_permissions_rbac_should_exist | default(true) | bool) else 'still exists' }}"
 
-# When the ClusterRole exists, it must grant the tokenreviews create that
-# non-CWA installs need for TokenReview - a namespaced Role cannot grant it.
-- name: Assert the cluster-scoped-permissions cluster role grants tokenreviews create
+# When the ClusterRole exists, it must carry exactly the two rules non-CWA
+# installs rely on - a namespaced Role cannot grant either, and anything
+# added here or removed from it should be a deliberate decision. The exact
+# match also pins the GatewayClasses omission (see the role templates' CWA
+# comment: Kiali discovers GatewayClasses only with cluster-wide access).
+- name: Assert the cluster-scoped-permissions cluster role carries exactly the webhook and tokenreviews rules
   assert:
     that:
-    - cluster_scoped_permissions_clusterrole.resources[0].rules | map(attribute='resources') | flatten | select('equalto', 'tokenreviews') | list | length > 0
-    - cluster_scoped_permissions_clusterrole.resources[0].rules | map(attribute='verbs') | flatten | select('equalto', 'create') | list | length > 0
+    - "{{ cluster_scoped_permissions_clusterrole.resources[0].rules == [{'apiGroups': ['admissionregistration.k8s.io'], 'resources': ['mutatingwebhookconfigurations'], 'verbs': ['list']}, {'apiGroups': ['authentication.k8s.io'], 'resources': ['tokenreviews'], 'verbs': ['create']}] }}"
+    fail_msg: "The cluster-scoped-permissions cluster role must carry exactly the mutatingwebhookconfigurations list and tokenreviews create rules - it has: {{ cluster_scoped_permissions_clusterrole.resources[0].rules }}"
   when: cluster_scoped_permissions_rbac_should_exist | default(true) | bool
 
 # Effective permission check. The assertions above prove the objects exist
 # and carry the right rules, but only the API server can confirm the whole
 # RBAC chain (ClusterRole + ClusterRoleBinding) actually grants the deployed
-# Kiali service account permission to create TokenReviews in non-CWA installs.
+# Kiali service account the permission. The service account must hold it in
+# every install mode: through the cluster-scoped-permissions ClusterRole in
+# non-CWA installs, through the main ClusterRole in cluster-wide-access
+# installs - so the assertion runs ungated.
 - name: Ask the API server whether the Kiali service account can create tokenreviews
   vars:
     instance_name: "{{ kiali.instance_name | default('kiali') }}"
@@ -69,5 +75,30 @@
   assert:
     that:
     - tokenreview_permission.result.status.allowed | bool
-    fail_msg: "The Kiali service account cannot create tokenreviews - the cluster-scoped-permissions ClusterRole or its ClusterRoleBinding is not effective"
-  when: cluster_scoped_permissions_rbac_should_exist | default(true) | bool
+    fail_msg: "The Kiali service account cannot create tokenreviews - in non-CWA installs check the cluster-scoped-permissions ClusterRole and its ClusterRoleBinding; in CWA installs check the main ClusterRole and its ClusterRoleBinding"
+
+# Effective permission check for the webhook read, like the tokenreviews check
+# above. The resourceAttributes deliberately carry no namespace: a review with
+# a namespace attribute evaluates namespaced bindings and reports allowed=true
+# for cluster-scoped resources even when the real request is Forbidden.
+- name: Ask the API server whether the Kiali service account can list mutatingwebhookconfigurations
+  vars:
+    instance_name: "{{ kiali.instance_name | default('kiali') }}"
+  k8s:
+    state: present
+    definition:
+      apiVersion: authorization.k8s.io/v1
+      kind: SubjectAccessReview
+      spec:
+        user: "system:serviceaccount:{{ kiali.install_namespace }}:{{ instance_name }}-service-account"
+        resourceAttributes:
+          group: admissionregistration.k8s.io
+          resource: mutatingwebhookconfigurations
+          verb: list
+  register: webhook_permission
+
+- name: Assert the Kiali service account is allowed to list mutatingwebhookconfigurations
+  assert:
+    that:
+    - webhook_permission.result.status.allowed | bool
+    fail_msg: "The Kiali service account cannot list mutatingwebhookconfigurations - in non-CWA installs check the cluster-scoped-permissions ClusterRole and its ClusterRoleBinding; in CWA installs check the main ClusterRole and its ClusterRoleBinding"

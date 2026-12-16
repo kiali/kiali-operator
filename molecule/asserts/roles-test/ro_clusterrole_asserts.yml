@@ -12,6 +12,24 @@
     that: "{{ clusterroles.resources | length == 1 }}"
     fail_msg: "The kiali-viewer cluster role does not exist"
 
+- name: Assert the read-only viewer cluster role carries the cluster-scoped resource rules
+  assert:
+    that:
+    - "{{ clusterroles.resources[0].rules | map(attribute='resources') | flatten | intersect(['gatewayclasses', 'mutatingwebhookconfigurations', 'tokenreviews']) | length == 3 }}"
+    fail_msg: "The read-only viewer cluster role is missing rules for cluster-scoped resources - it must keep gatewayclasses, mutatingwebhookconfigurations and tokenreviews in CWA mode"
+
+# The viewer rule split (GatewayClasses into its own CWA-conditional rule) must
+# keep every Gateway API read with its verbs in the cluster-wide-access ClusterRole.
+- name: Assert the read-only viewer cluster role keeps the Gateway API reads
+  vars:
+    gateway_api_resources: "{{ clusterroles.resources[0] | json_query('rules[?contains(apiGroups, `gateway.networking.k8s.io`)].resources[]') | default([], true) | unique | sort }}"
+    gateway_api_verbs: "{{ clusterroles.resources[0] | json_query('rules[?contains(apiGroups, `gateway.networking.k8s.io`)].verbs') | default([], true) | map('sort') | unique }}"
+  assert:
+    that:
+    - "{{ gateway_api_resources == ['gatewayclasses', 'gateways', 'grpcroutes', 'httproutes', 'referencegrants', 'tcproutes', 'tlsroutes', 'udproutes'] }}"
+    - "{{ gateway_api_verbs == [['get', 'list', 'watch']] }}"
+    fail_msg: "The read-only viewer cluster role is missing Gateway API reads - resources: {{ gateway_api_resources }}, verbs: {{ gateway_api_verbs }}"
+
 - name: Get cluster role binding
   vars:
     instance_name: "{{ kiali.instance_name | default('kiali') }}"

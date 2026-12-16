@@ -6,6 +6,7 @@ on:
     paths:
       - 'molecule/**'
       - 'roles/default/**'
+      - 'playbooks/**'
       - '.github/workflows/molecule-tests.yml'
 
 permissions: read-all
@@ -27,41 +28,20 @@ jobs:
       id: determine-tests
       env:
         BASE_REF: ${{ github.base_ref }}
+        PR_BODY: ${{ github.event.pull_request.body }}
       run: |
         cd kiali-operator
 
-        # Always run config-values-test
-        TESTS_TO_RUN="config-values-test"
+        TESTS_TO_RUN=$(./hack/determine-molecule-tests.sh "origin/${BASE_REF}")
 
-        # Check if any specific molecule tests were modified
-        CHANGED_FILES=$(git diff --name-only "origin/${BASE_REF}...HEAD")
-        echo "Changed files:"
-        echo "$CHANGED_FILES"
+        echo "Tests to run: ${TESTS_TO_RUN}"
 
-        # Extract molecule test names from changed files
-        CHANGED_MOLECULE_TESTS=$(echo "$CHANGED_FILES" | grep '^molecule/' | cut -d'/' -f2 | grep -E '.*-test$' | sort -u)
-
-        if [ -n "$CHANGED_MOLECULE_TESTS" ]; then
-          echo "Detected changes in molecule tests:"
-          echo "$CHANGED_MOLECULE_TESTS"
-
-          # Add changed tests to the list (avoid duplicates)
-          for test in $CHANGED_MOLECULE_TESTS; do
-            if [[ "$TESTS_TO_RUN" != *"$test"* ]]; then
-              TESTS_TO_RUN="$TESTS_TO_RUN $test"
-            fi
-          done
-        fi
-
-        echo "Tests to run: $TESTS_TO_RUN"
-
-        # Validate that we have tests to run
-        if [ -z "$TESTS_TO_RUN" ]; then
+        if [ -z "${TESTS_TO_RUN}" ]; then
           echo "ERROR: No tests determined to run"
           exit 1
         fi
 
-        echo "TESTS_TO_RUN=$TESTS_TO_RUN" >> $GITHUB_OUTPUT
+        echo "TESTS_TO_RUN=${TESTS_TO_RUN}" >> $GITHUB_OUTPUT
 
     - name: Determine Kiali server and helm-charts source branches and forks
       id: determine-sources

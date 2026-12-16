@@ -132,6 +132,33 @@ The `molecule.yml` defines:
 | `roles-test/none_clusterrole_asserts.yml` | No-access ClusterRole assertions |
 | `token-test/assert-token-access.yml` | Token auth access assertions |
 
+## CI Scenario Selection
+
+The [Molecule Tests workflow](../../.github/workflows/molecule-tests.yml) picks scenarios with
+`hack/determine-molecule-tests.sh`: the `config-values-test` baseline always runs, a scenario runs
+when its own directory changed, and a changed shared asset (under `molecule/asserts/`,
+`molecule/common/`, ...) selects every scenario whose playbooks reference it — the mapping is
+grepped from the actual `include_tasks` references at run time. Run the script locally to see
+exactly what CI will pick:
+
+```
+./hack/determine-molecule-tests.sh origin/master
+```
+
+Because role and playbook templates are baked into the operator image and affect every scenario,
+changes under `roles/` or `playbooks/` cannot be mapped automatically — add a
+`Molecule-Tests:` trailer to opt scenarios in. Trailers are read from the commit messages and,
+in CI, from the PR description too (the workflow passes it as `PR_BODY`), so the set can be
+widened later by editing the PR description without rewriting commits:
+
+```
+Molecule-Tests: roles-test cluster-wide-access-test
+Molecule-Tests: all
+```
+
+Unknown scenario names fail the workflow with the available list; `all` runs every scenario.
+Local runs only see commit-message trailers — the PR description is not available outside CI.
+
 ## Environment Variables
 
 Molecule tests are controlled entirely by environment variables — no test code changes needed to switch configurations:

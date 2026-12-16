@@ -61,9 +61,18 @@ rules:
   - get
   - list
   - watch
+{# Kiali discovers GatewayClasses only with cluster-wide access. #}
+{% if kiali_vars.deployment.cluster_wide_access == True %}
 - apiGroups: ["gateway.networking.k8s.io"]
   resources:
   - gatewayclasses
+  verbs:
+  - get
+  - list
+  - watch
+{% endif %}
+- apiGroups: ["gateway.networking.k8s.io"]
+  resources:
   - gateways
   - grpcroutes
   - httproutes
@@ -94,9 +103,12 @@ rules:
   verbs:
   - create
 {% endif %}
+{# Restricted installs list webhooks through the cluster-scoped-permissions ClusterRole. #}
+{% if kiali_vars.deployment.cluster_wide_access == True %}
 - apiGroups: ["admissionregistration.k8s.io"]
   resources:
   - mutatingwebhookconfigurations
   verbs:
   - list
+{% endif %}
 {% endfor %}
