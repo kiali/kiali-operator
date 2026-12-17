@@ -135,7 +135,7 @@ The `operator` directory in the Kiali git repository is no longer used - it thus
 
 If you need to alter Kubernetes resources for either the Kiali Server or Operator, or if you need to add, remove, or modify a configuration setting, here are the places you need to check and possibly edit. You must make changes to all of these in order to support the different install mechanisms.
 
-The Operator's own resources are deployed either via OLM or the Operator Helm Chart. You must make changes to support them all. Today there are three sets of OLM metadata maintained in the kiali-operator repository - we call them the "golden copies" because they are the source of truth for the link:https://github.com/operator-framework/community-operators/tree/master/upstream-community-operators/kiali[OperatorHub.io upstream operator], link:https://github.com/operator-framework/community-operators/tree/master/community-operators/kiali[community operator], and the Red Hat OSSM Operator. The Operator Helm Chart templates are link:https://github.com/kiali/helm-charts/tree/master/kiali-operator[here.]
+The Operator's own resources are deployed either via OLM or the Operator Helm Chart. You must make changes to support them all. Today there are two sets of OLM metadata maintained in the kiali-operator repository - we call them the "golden copies" because they are the source of truth for the link:https://github.com/operator-framework/community-operators/tree/master/upstream-community-operators/kiali[OperatorHub.io upstream operator] and the Red Hat OSSM Operator. The Operator Helm Chart templates are link:https://github.com/kiali/helm-charts/tree/master/kiali-operator[here.]
 
 The Kiali server resources are deployed by the link:./roles[Kiali Operator Ansible roles] or by the link:https://github.com/kiali/helm-charts/tree/master/kiali-server[Kiali Server Helm Chart]. There are link:./roles/default/kiali-deploy/templates/kubernetes[generic Kubernetes templates] as well as link:./roles/default/kiali-deploy/templates/openshift[OpenShift templates] for the link:./roles/default[default] (i.e. current) release as well as link:./roles[select previous releases].
 
@@ -151,7 +151,7 @@ Below are checklists that developers should consult when making various kinds of
 
 #### Maintain Backward Compatibility
 
-NOTE: Remember to maintain backward compatiblity for all supported versions. Do **not** make any changes if those changes would break the older supported versions. For example, if you are removing permissions from the operator roles/rolebindings within the golden copies, and if those permissions are required by the older supported versions such as link:./roles/v1.24[`v1.24`], then you must not make those changes. Only when those older versions are no longer supported can you make those changes. In this case, create a github issue as a reminder to make the changes at the appropriate time in the future when those versions are no longer supported.
+NOTE: Remember to maintain backward compatiblity for all supported versions. Do **not** make any changes if those changes would break the older supported versions. For example, if you are removing permissions from the operator roles/rolebindings within the golden copies, and if those permissions are required by the older supported versions such as link:./roles/v1.73[`v1.73`], then you must not make those changes. Only when those older versions are no longer supported can you make those changes. In this case, create a github issue as a reminder to make the changes at the appropriate time in the future when those versions are no longer supported.
 
 ### Run Molecule Tests
 
@@ -167,6 +167,8 @@ where `roles-test` is the Molecule test(s) you want to run. The value of link:ht
 
 NOTE: If you have never run the Molecule tests before, the Molecule container image will be built for you automatically. If you need to rebuild the image for some reason, run `FORCE_MOLECULE_BUILD=true make molecule-build`.
 
+In addition to the Molecule tests, the operator ships link:./hack/verify-kiali-server-permissions.sh[verify-kiali-server-permissions.sh] (run via `make verify-kiali-server-permissions`; it is also part of `make validate`). This script unions every permission the operator grants to the Kiali Server across all install modes (the server role templates, the `cluster-scoped-permissions` ClusterRoles, the OpenShift ClusterRole, and their cluster-wide-access variants) and verifies that the operator's own RBAC - the golden CSVs and the Operator Helm Chart ClusterRole - carries the superset of those permissions. Kubernetes requires that superset for RBAC escalation when the operator creates the operand's roles. If you change any operand RBAC rule, run this script and fix any mismatch it reports.
+
 ### Are You Altering a Kiali Operator Resource?
 
 - [ ] Update the golden copy of the link:./manifests/kiali-upstream[kiali-upstream CSV metadata] (_* **see link:#maintain-backward-compatibility[note] above**_)
@@ -180,8 +182,13 @@ NOTE: If you have never run the Molecule tests before, the Molecule container im
 - [ ] Update the link:./roles/default/kiali-deploy/templates/openshift[Operator OpenShift templates]
 - [ ] Check if you need to modify the link:./roles/default/kiali-remove[Operator remove role]
 - [ ] Update the link:https://github.com/kiali/helm-charts/tree/master/kiali-server/templates[Server Helm Chart templates]
+- [ ] Update the link:https://github.com/kiali/helm-charts/tree/master/tests/kiali-server-tests[Server Helm Chart helm-template tests] so the rendered output still matches (these tests run in the helm-charts CI)
+
+The Kiali Server RBAC is split across several templates depending on the install mode, and it is easy to update one copy and miss another. With cluster-wide access enabled, the server role templates (`role.yaml`/`role-viewer.yaml`) render as ClusterRoles and carry every rule, including the cluster-scoped ones (`gatewayclasses`, `tokenreviews`, `mutatingwebhookconfigurations`). With cluster-wide access disabled, the same templates render per-namespace Roles. A rule for a cluster-scoped resource in a namespaced Role grants nothing, so those rules are omitted from the Roles and are instead granted, narrowly, by the `cluster-scoped-permissions` ClusterRole (exactly `tokenreviews` create and `mutatingwebhookconfigurations` list; `gatewayclasses` is deliberately not granted in restricted installs because Kiali discovers GatewayClasses only with cluster-wide access). OpenShift-specific cluster-scoped permissions (read the OAuthClient, impersonate users/groups, read the `config.openshift.io` apiserver TLS profile when `tls_config.source` is `auto`) live in the `clusterrole-openshift.yaml` template in all install modes. In every mode, the golden CSVs and the Operator Helm Chart ClusterRole must remain a superset of everything the operator creates, because Kubernetes requires the creating principal to already hold the permissions being granted (RBAC escalation). The Molecule `roles-test` asserts and `make verify-kiali-server-permissions` pin these rules and their placement.
 
 ### Are You Altering a Kiali Server Role Permission that Applies to Resources in All Accessible Namespaces?
+
+These rules grant permissions in every namespace the Kiali CR grants access to. They render as namespaced Roles, or as a ClusterRole when cluster-wide access is enabled:
 
 - [ ] Update the golden copy of the link:./manifests/kiali-upstream[kiali-upstream CSV metadata] (_* **see link:#maintain-backward-compatibility[note] above**_)
 - [ ] Update the golden copy of the link:./manifests/kiali-ossm/manifests/kiali.clusterserviceversion.yaml[kiali-ossm CSV metadata] (_* **see link:#maintain-backward-compatibility[note] above**_)
@@ -192,12 +199,22 @@ NOTE: If you have never run the Molecule tests before, the Molecule container im
 - [ ] Update the link:https://github.com/kiali/helm-charts/tree/master/kiali-operator/templates/clusterrole.yaml[Operator Helm Chart clusterrole.yaml]
 - [ ] Update the link:https://github.com/kiali/helm-charts/tree/master/kiali-server/templates/role.yaml[Server Helm Chart role.yaml]
 - [ ] Update the link:https://github.com/kiali/helm-charts/tree/master/kiali-server/templates/role-viewer.yaml[Server Helm Chart role-viewer.yaml]
+- [ ] Keep any cluster-scoped rules in these templates in sync with the `cluster-scoped-permissions` ClusterRole (see the cluster-scope checklist below). `gatewayclasses` is the exception: it is only granted in cluster-wide-access mode.
 
-### Are You Altering a Kiali Server Role Permission that Applies to Resources Only in the Control Plane Namespace?
+### Are You Altering a Kiali Server Permission That Requires Cluster Scope?
+
+These rules grant permissions on cluster-scoped resources, either because the resource has no namespace (e.g. `tokenreviews`, `mutatingwebhookconfigurations`, `oauthclients`, `apiservers`) or because it is a cluster-level singleton. With cluster-wide access enabled, the `tokenreviews`, `mutatingwebhookconfigurations` and `gatewayclasses` rules ride along in the server role templates, which render as ClusterRoles (see the previous checklist). Outside that, these rules live in two dedicated ClusterRoles: in restricted installs the `cluster-scoped-permissions` ClusterRole carries the `tokenreviews` and `mutatingwebhookconfigurations` rules, and on OpenShift (in every install mode) the openshift ClusterRole carries the OpenShift-specific reads:
 
 - [ ] Update the golden copy of the link:./manifests/kiali-upstream[kiali-upstream CSV metadata] (_* **see link:#maintain-backward-compatibility[note] above**_)
 - [ ] Update the golden copy of the link:./manifests/kiali-ossm/manifests/kiali.clusterserviceversion.yaml[kiali-ossm CSV metadata] (_* **see link:#maintain-backward-compatibility[note] above**_)
-- [ ] Update the link:https://github.com/kiali/helm-charts/tree/master/kiali-operator/templates/clusterrole.yaml[Operator Helm Chart clusterrole.yaml]
+- [ ] Update the link:./roles/default/kiali-deploy/templates/kubernetes/cluster-scoped-permissions-clusterrole.yaml[Operator Kubernetes cluster-scoped-permissions-clusterrole.yaml] and its link:./roles/default/kiali-deploy/templates/kubernetes/cluster-scoped-permissions-clusterrolebinding.yaml[cluster-scoped-permissions-clusterrolebinding.yaml] (rendered only when cluster-wide access is disabled)
+- [ ] Update the link:./roles/default/kiali-deploy/templates/openshift/cluster-scoped-permissions-clusterrole.yaml[Operator OpenShift cluster-scoped-permissions-clusterrole.yaml] and its link:./roles/default/kiali-deploy/templates/openshift/cluster-scoped-permissions-clusterrolebinding.yaml[cluster-scoped-permissions-clusterrolebinding.yaml] (rendered only when cluster-wide access is disabled)
+- [ ] Update the link:./roles/default/kiali-deploy/templates/openshift/clusterrole-openshift.yaml[Operator OpenShift clusterrole-openshift.yaml] and its link:./roles/default/kiali-deploy/templates/openshift/clusterrolebinding-openshift.yaml[clusterrolebinding-openshift.yaml] (all install modes on OpenShift: read the OAuthClient, impersonate users/groups, read the `config.openshift.io` apiserver TLS profile when `tls_config.source` is `auto`)
+- [ ] Update the link:https://github.com/kiali/helm-charts/tree/master/kiali-server/templates/cluster-scoped-permissions-clusterrole.yaml[Server Helm Chart cluster-scoped-permissions-clusterrole.yaml] and its binding
+- [ ] Update the link:https://github.com/kiali/helm-charts/tree/master/kiali-server/templates/clusterrole-openshift.yaml[Server Helm Chart clusterrole-openshift.yaml] and its binding
+- [ ] Update the link:https://github.com/kiali/helm-charts/tree/master/kiali-operator/templates/clusterrole.yaml[Operator Helm Chart clusterrole.yaml] (the escalation superset)
+- [ ] If you added, removed, or renamed an RBAC resource, add it to the link:./roles/default/kiali-remove/tasks/clusterroles-to-remove.yml[Operator remove role's clusterroles-to-remove.yml] so uninstalls clean it up
+- [ ] Run `make verify-kiali-server-permissions` and the Molecule `roles-test` to confirm the operator's RBAC is still a superset of the operand's and the install-mode placement is correct
 
 ### Are You Altering a Kiali Server Configuration Setting?
 
@@ -217,8 +234,8 @@ NOTE: If you have never run the Molecule tests before, the Molecule container im
 
 ### Do You Need To Backport Changes To Support Older Versions?
 
-- [ ] Changes made to the link:./roles/default[`default`] Ansible role should be duplicated to the versioned Ansible role (e.g. link:./roles/v1.24[`v1.24`])
-- [ ] Cherry-pick changes you made in the link:./roles/default[`default`] Ansible role and versioned Ansible roles (e.g. link:./roles/v1.24[`v1.24`]) to the appropriate git branch.
+- [ ] Changes made to the link:./roles/default[`default`] Ansible role should be duplicated to the versioned Ansible role (e.g. link:./roles/v1.73[`v1.73`])
+- [ ] Cherry-pick changes you made in the link:./roles/default[`default`] Ansible role and versioned Ansible roles (e.g. link:./roles/v1.73[`v1.73`]) to the appropriate git branch.
 
 ### Are You Adding Support For a New Ansible Role Version?
 
