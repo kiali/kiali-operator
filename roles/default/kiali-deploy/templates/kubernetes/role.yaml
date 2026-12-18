@@ -53,20 +53,72 @@ rules:
   - list
   - watch
   - patch
+
 - apiGroups:
-  - networking.istio.io
-  - security.istio.io
-  - extensions.istio.io
-  - telemetry.istio.io
-  - inference.networking.k8s.io
-  resources: ["*"]
+    - networking.istio.io
+  resources:
+    - virtualservices
+    - destinationrules
+    - gateways
+    - serviceentries
+    - sidecars
+    - workloadentries
+    - workloadgroups
+    - envoyfilters
+    - proxyconfigs
   verbs:
-  - get
-  - list
-  - watch
-  - create
-  - delete
-  - patch
+    - get
+    - list
+    - watch
+    - create
+    - delete
+    - patch
+- apiGroups:
+    - security.istio.io
+  resources:
+    - authorizationpolicies
+    - peerauthentications
+    - requestauthentications
+  verbs:
+    - get
+    - list
+    - watch
+    - create
+    - delete
+    - patch
+- apiGroups:
+    - extensions.istio.io
+  resources:
+    - wasmplugins
+  verbs:
+    - get
+    - list
+    - watch
+    - create
+    - delete
+    - patch
+- apiGroups:
+    - telemetry.istio.io
+  resources:
+    - telemetries
+  verbs:
+    - get
+    - list
+    - watch
+    - create
+    - delete
+    - patch
+- apiGroups:
+    - inference.networking.k8s.io
+  resources:
+    - inferencepools
+  verbs:
+    - get
+    - list
+    - watch
+    - create
+    - delete
+    - patch
 - apiGroups: ["gateway.networking.k8s.io"]
   resources:
   - gateways
