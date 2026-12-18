@@ -509,7 +509,8 @@ spec:
           - watch
         - apiGroups: ["kiali.io"]
           resources:
-          - '*'
+          - kialis
+          - ossmconsoles
           verbs:
           - create
           - delete
@@ -518,6 +519,14 @@ spec:
           - patch
           - update
           - watch
+        - apiGroups: ["kiali.io"]
+          resources:
+          - kialis/status
+          - ossmconsoles/status
+          verbs:
+          - get
+          - patch
+          - update
         - apiGroups: ["authorization.k8s.io"]
           resources:
           - selfsubjectaccessreviews
@@ -668,12 +677,62 @@ spec:
           - patch
         - apiGroups:
           - networking.istio.io
+          resources:
+          - virtualservices
+          - destinationrules
+          - gateways
+          - serviceentries
+          - sidecars
+          - workloadentries
+          - workloadgroups
+          - envoyfilters
+          verbs:
+          - get
+          - list
+          - watch
+          - create
+          - delete
+          - patch
+        - apiGroups:
           - security.istio.io
+          resources:
+          - authorizationpolicies
+          - peerauthentications
+          - requestauthentications
+          verbs:
+          - get
+          - list
+          - watch
+          - create
+          - delete
+          - patch
+        - apiGroups:
           - extensions.istio.io
+          resources:
+          - wasmplugins
+          - trafficextensions
+          verbs:
+          - get
+          - list
+          - watch
+          - create
+          - delete
+          - patch
+        - apiGroups:
           - telemetry.istio.io
-          - gateway.networking.k8s.io # Backward compatibility: operand versions <= v2.27 use wildcard resources for this apiGroup
+          resources:
+          - telemetries
+          verbs:
+          - get
+          - list
+          - watch
+          - create
+          - delete
+          - patch
+        - apiGroups:
           - inference.networking.k8s.io
-          resources: ["*"]
+          resources:
+          - inferencepools
           verbs:
           - get
           - list
