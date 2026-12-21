@@ -108,8 +108,10 @@ for rule in rules:
     # versioned set under roles/v*/ - must name every group, resource and verb
     # explicitly: wildcard permissions are rejected by restrictive RBAC
     # admission policies (e.g. AKS with Azure Policy/OPA Gatekeeper), which is
-    # exactly what the explicit istio resource lists exist to avoid.
-    wildcards = [field for field in ('apiGroups', 'resources', 'verbs') if '*' in rule.get(field) or []]
+    # exactly what the explicit istio resource lists exist to avoid. Any "*"
+    # inside an entry counts, not just a bare "*": Kubernetes also honors
+    # subresource wildcards such as "*/status" (that subresource of every resource).
+    wildcards = [field for field in ('apiGroups', 'resources', 'verbs') if any('*' in str(value) for value in rule.get(field) or [])]
     if wildcards:
         print(f'ERROR: rule in {path} uses wildcard "*" in {", ".join(wildcards)} - every group, resource and verb must be named explicitly: {rule}', file=sys.stderr)
         sys.exit(1)
