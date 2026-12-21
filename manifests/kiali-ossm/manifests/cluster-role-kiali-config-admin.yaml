@@ -1,0 +1,16 @@
+# grants write access to the Kiali and OSSMConsole custom resources.
+# Deliberately NO aggregation labels: this role is escalating (the Kiali CR
+# controls the container image, pod spec, and additional containers that are
+# deployed under the kiali-server service account), so cluster-admins must
+# bind it explicitly via RoleBinding to users they trust with that power.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kiali-config-admin
+rules:
+- apiGroups: ["kiali.io"]
+  resources: ["kialis"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+- apiGroups: ["kiali.io"]
+  resources: ["ossmconsoles"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
