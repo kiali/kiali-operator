@@ -63,7 +63,7 @@ extract_permissions() {
     local source_type="$3"
 
     log_info "Extracting permissions from ${source_file}"
-    python3 - "${source_file}" "${source_type}" <<'PYTHON' | sort -u > "${output_file}"
+    if ! python3 - "${source_file}" "${source_type}" 2> "${TEMP_DIR}/extract_stderr.txt" <<'PYTHON' | sort -u > "${output_file}"
 from pathlib import Path
 import re
 import sys
@@ -80,13 +80,17 @@ if sys.argv[2] == 'template':
 # silently half-parsed; documents without rules (bindings, deployments)
 # contribute nothing.
 rules = []
-for document in yaml.safe_load_all(source):
-    if not document:
-        continue
-    if sys.argv[2] == 'csv':
-        rules.extend(document['spec']['install']['spec']['clusterPermissions'][0]['rules'])
-    else:
-        rules.extend(document.get('rules') or [])
+try:
+    for document in yaml.safe_load_all(source):
+        if not document:
+            continue
+        if sys.argv[2] == 'csv':
+            rules.extend(document['spec']['install']['spec']['clusterPermissions'][0]['rules'])
+        else:
+            rules.extend(document.get('rules') or [])
+except yaml.YAMLError as e:
+    print(f'ERROR: {path} is not valid YAML: {e}', file=sys.stderr)
+    sys.exit(1)
 
 for rule in rules:
     if 'nonResourceURLs' in rule:
@@ -100,13 +104,30 @@ for rule in rules:
     if not (groups and resources and verbs) or None in groups or None in resources or None in verbs:
         print(f'ERROR: rule with missing or empty apiGroups/resources/verbs in {path}: {rule}', file=sys.stderr)
         sys.exit(1)
+    # Every role set the operator can render - the default templates and every
+    # versioned set under roles/v*/ - must name every group, resource and verb
+    # explicitly: wildcard permissions are rejected by restrictive RBAC
+    # admission policies (e.g. AKS with Azure Policy/OPA Gatekeeper), which is
+    # exactly what the explicit istio resource lists exist to avoid. Any "*"
+    # inside an entry counts, not just a bare "*": Kubernetes also honors
+    # subresource wildcards such as "*/status" (that subresource of every resource).
+    wildcards = [field for field in ('apiGroups', 'resources', 'verbs') if any('*' in str(value) for value in rule.get(field) or [])]
+    if wildcards:
+        print(f'ERROR: rule in {path} uses wildcard "*" in {", ".join(wildcards)} - every group, resource and verb must be named explicitly: {rule}', file=sys.stderr)
+        sys.exit(1)
     for group in groups:
         for resource in resources:
-            if resource == '*' and not group.endswith(('istio.io', 'k8s.io')):
-                continue
             for verb in verbs:
                 print(f'{group}:{resource}:{verb}')
 PYTHON
+    then
+        # Surface the python error (a clean validation message, or a YAML
+        # parse failure naming the offending line) and stop with a named file
+        # instead of dying on a bare traceback.
+        cat "${TEMP_DIR}/extract_stderr.txt" >&2
+        log_error "Could not extract permissions from ${source_file} - see the error above"
+        exit 1
+    fi
     if [[ ! -s "${output_file}" ]]; then
         log_error "No resource permissions extracted from ${source_file}"
         exit 1
@@ -143,7 +164,9 @@ compare_permissions() {
 
     local missing_in_2="${TEMP_DIR}/missing_in_${name2}"
 
-    # Find permissions in file1 but not in file2
+    # Find permissions in file1 but not in file2. Extraction rejects
+    # wildcards, so every permission is an exact group:resource:verb line
+    # and a plain set difference is a complete comparison.
     comm -23 "${file1}" "${file2}" > "${missing_in_2}"
 
     local missing_count=$(wc -l < "${missing_in_2}")
@@ -254,10 +277,34 @@ main() {
         kiali_upstream_csv=""
     else
         # Running from kiali-operator repository - original behavior plus the
-        # viewer, cluster-scoped-permissions and openshift ClusterRole templates
-        template_dir="${ROOT_DIR}/roles/default/kiali-deploy/templates"
-        k8s_templates=(kubernetes/role.yaml kubernetes/role-viewer.yaml kubernetes/cluster-scoped-permissions-clusterrole.yaml)
-        os_templates=(openshift/role.yaml openshift/role-viewer.yaml openshift/cluster-scoped-permissions-clusterrole.yaml openshift/clusterrole-openshift.yaml)
+        # viewer, cluster-scoped-permissions and openshift ClusterRole templates.
+        # Every version-specific role set under roles/<version>/kiali-deploy is
+        # unioned in, because the operator renders the matching set when a Kiali
+        # CR requests an older supported operand version (see
+        # playbooks/kiali-default-supported-images.yml), and the operator's own
+        # RBAC must be a superset of everything any of those sets grants or the
+        # Role creation fails RBAC escalation.
+        template_dir="${ROOT_DIR}/roles"
+        k8s_templates=()
+        os_templates=()
+        local version_dir version_name template
+        local version_names=()
+        for version_dir in "${template_dir}"/*/kiali-deploy/templates; do
+            version_name="${version_dir#"${template_dir}/"}"
+            version_name="${version_name%%/*}"
+            version_names+=("${version_name}")
+            for template in kubernetes/role.yaml kubernetes/role-viewer.yaml kubernetes/cluster-scoped-permissions-clusterrole.yaml; do
+                [[ -f "${version_dir}/${template}" ]] && k8s_templates+=("${version_name}/kiali-deploy/templates/${template}")
+            done
+            for template in openshift/role.yaml openshift/role-viewer.yaml openshift/cluster-scoped-permissions-clusterrole.yaml openshift/clusterrole-openshift.yaml; do
+                [[ -f "${version_dir}/${template}" ]] && os_templates+=("${version_name}/kiali-deploy/templates/${template}")
+            done
+        done
+        if [[ ${#k8s_templates[@]} -eq 0 || ${#os_templates[@]} -eq 0 ]]; then
+            log_error "No server role templates found under ${template_dir}"
+            exit 1
+        fi
+        log_info "Verifying server role templates for operand versions: ${version_names[*]}"
         kiali_ossm_csv="${ROOT_DIR}/manifests/kiali-ossm/manifests/kiali.clusterserviceversion.yaml"
         helm_chart="${ROOT_DIR}/../helm-charts/kiali-operator/templates/clusterrole.yaml"
     fi
@@ -318,6 +365,42 @@ main() {
     local upstream_csv_perms="${TEMP_DIR}/upstream_csv_perms.txt"
     local helm_perms="${TEMP_DIR}/helm_perms.txt"
 
+    # Default (current operand version) template sets. Only the OSSM operator
+    # supports installing older operand versions, so the OSSM CSV is verified
+    # against the union of every versioned role set below, while the upstream
+    # CSV and the operator helm chart are verified against the current
+    # version's grants only. In the helm-charts repo the chart is the whole
+    # server surface, so the default sets are the full sets.
+    local default_k8s_templates=()
+    local default_os_templates=()
+    if [[ "${REPO_TYPE}" == "helm-charts" ]]; then
+        default_k8s_templates=("${k8s_templates[@]}")
+        default_os_templates=("${os_templates[@]}")
+    else
+        local template
+        for template in "${k8s_templates[@]}"; do
+            [[ "${template}" == default/* ]] && default_k8s_templates+=("${template}")
+        done
+        for template in "${os_templates[@]}"; do
+            [[ "${template}" == default/* ]] && default_os_templates+=("${template}")
+        done
+    fi
+
+    local default_k8s_perms="${TEMP_DIR}/default_k8s_perms.txt"
+    local default_os_perms="${TEMP_DIR}/default_os_perms.txt"
+
+    > "${TEMP_DIR}/server_templates.list"
+
+    extract_server_templates "${template_dir}" "${default_k8s_perms}" "${default_k8s_templates[@]}"
+    if [[ "$(IFS=,; echo "${default_k8s_templates[*]}")" != "$(IFS=,; echo "${default_os_templates[*]}")" ]]; then
+        extract_server_templates "${template_dir}" "${default_os_perms}" "${default_os_templates[@]}"
+    else
+        # Use same permissions for both when it's the same set
+        cp "${default_k8s_perms}" "${default_os_perms}"
+    fi
+
+    # Union across every versioned role set (operator repo only; in the
+    # helm-charts repo this re-extracts the same chart templates).
     > "${TEMP_DIR}/server_templates.list"
 
     extract_server_templates "${template_dir}" "${kiali_k8s_perms}" "${k8s_templates[@]}"
@@ -349,6 +432,8 @@ main() {
     # Combine Kiali server permissions (union of k8s and openshift)
     local combined_kiali_perms="${TEMP_DIR}/combined_kiali_perms.txt"
     cat "${kiali_k8s_perms}" "${kiali_os_perms}" | sort | uniq > "${combined_kiali_perms}"
+    local default_combined_perms="${TEMP_DIR}/default_combined_perms.txt"
+    cat "${default_k8s_perms}" "${default_os_perms}" | sort | uniq > "${default_combined_perms}"
 
     echo
     log_info "Comparing permissions..."
@@ -360,16 +445,21 @@ main() {
     # Compare Kiali server permissions against operator permissions (collect results)
     if [[ "${REPO_TYPE}" == "kiali-operator" ]]; then
         if [[ -n "${kiali_ossm_csv}" ]]; then
+            # The OSSM operator supports installing older operand versions,
+            # so it must cover every versioned role set (all apiGroups and
+            # platforms).
             compare_permissions "${combined_kiali_perms}" "${ossm_csv_perms}" "Kiali-Server" "OSSM-CSV"
         fi
         if [[ -n "${kiali_upstream_csv}" ]]; then
-            # Upstream CSV is non-OpenShift-only, so only check against kubernetes role template
-            compare_permissions "${kiali_k8s_perms}" "${upstream_csv_perms}" "Kiali-Server" "Upstream-CSV"
+            # The upstream operator only supports the current operand version,
+            # and the upstream CSV is non-OpenShift-only, so only check against
+            # the default kubernetes role templates.
+            compare_permissions "${default_k8s_perms}" "${upstream_csv_perms}" "Kiali-Server" "Upstream-CSV"
         fi
     fi
 
     if [[ "${check_helm_chart}" == "true" ]]; then
-        compare_permissions "${combined_kiali_perms}" "${helm_perms}" "Kiali-Server" "Helm-Chart"
+        compare_permissions "${default_combined_perms}" "${helm_perms}" "Kiali-Server" "Helm-Chart"
     fi
 
     # Report all results

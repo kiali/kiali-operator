@@ -169,6 +169,12 @@ NOTE: If you have never run the Molecule tests before, the Molecule container im
 
 In addition to the Molecule tests, the operator ships link:./hack/verify-kiali-server-permissions.sh[verify-kiali-server-permissions.sh] (run via `make verify-kiali-server-permissions`; it is also part of `make validate`). This script unions every permission the operator grants to the Kiali Server across all install modes (the server role templates, the `cluster-scoped-permissions` ClusterRoles, the OpenShift ClusterRole, and their cluster-wide-access variants) and verifies that the operator's own RBAC - the golden CSVs and the Operator Helm Chart ClusterRole - carries the superset of those permissions. Kubernetes requires that superset for RBAC escalation when the operator creates the operand's roles. If you change any operand RBAC rule, run this script and fix any mismatch it reports.
 
+The script enforces three rules of its own:
+
+- *Every group, resource and verb must be named explicitly.* Any `*` in `apiGroups`, `resources` or `verbs` - a bare `"*"` or one inside an entry, such as the subresource wildcard `"*/status"` - in any template, CSV or chart it reads is a hard error. Wildcard permissions are rejected by restrictive RBAC admission policies (e.g. AKS with Azure Policy/OPA Gatekeeper), which is exactly what the explicit istio resource lists exist to avoid. This applies to the versioned role sets too: a wildcard the operator grants is a wildcard the operator must itself hold, so `roles/v*` templates keeping wildcards would force the operator's own RBAC to keep them forever.
+- *Only the kiali-ossm operator supports installing older operand versions*, so the OSSM CSV is verified against the union of every `roles/<version>/kiali-deploy` template set (v1.73 through v2.33 plus `default`). Removing a permission that any versioned set grants fails with the offending version templates named.
+- *The upstream CSV and the Operator Helm Chart ClusterRole are verified against the `default` templates only* (the upstream CSV against the kubernetes set, the chart against both platforms), since the upstream operator only supports the current operand version.
+
 ### Are You Altering a Kiali Operator Resource?
 
 - [ ] Update the golden copy of the link:./manifests/kiali-upstream[kiali-upstream CSV metadata] (_* **see link:#maintain-backward-compatibility[note] above**_)

@@ -2,6 +2,8 @@
 # Imported twice from converge.yml: once with view_only_mode=false (role.yaml)
 # and once with view_only_mode=true (role-viewer.yaml).
 # Expects `kiali_base_url` and `api_test_pod` to be set before import.
+# A read fails on a server error (5xx) or an auth/RBAC denial (401/403): the test
+# runs with anonymous auth, so a 401/403 can only mean Kiali was denied access.
 
 # Group A: Global endpoints (no path params)
 - name: "Test global API endpoints"
@@ -9,7 +11,7 @@
     url: "{{ kiali_base_url }}{{ item.path }}"
     validate_certs: false
   register: result
-  failed_when: result.status >= 500
+  failed_when: result.status >= 500 or result.status in [401, 403]
   loop:
   - { name: "Root API", path: "/api" }
   - { name: "Status", path: "/api/status" }
@@ -57,7 +59,7 @@
     url: "{{ kiali_base_url }}{{ item.path }}"
     validate_certs: false
   register: result
-  failed_when: result.status >= 500
+  failed_when: result.status >= 500 or result.status in [401, 403]
   loop:
   - { name: "Namespace info", path: "/api/namespaces/api-test/info" }
   - { name: "Namespace Istio config", path: "/api/namespaces/api-test/istio" }
@@ -73,7 +75,7 @@
     url: "{{ kiali_base_url }}{{ item.path }}"
     validate_certs: false
   register: result
-  failed_when: result.status >= 500
+  failed_when: result.status >= 500 or result.status in [401, 403]
   loop:
   - { name: "Workload details", path: "/api/namespaces/api-test/workloads/api-test-app" }
   - { name: "Service details", path: "/api/namespaces/api-test/services/api-test-app" }
@@ -91,21 +93,21 @@
     url: "{{ kiali_base_url }}/api/namespaces/api-test/pods/{{ api_test_pod }}"
     validate_certs: false
   register: result
-  failed_when: result.status >= 500
+  failed_when: result.status >= 500 or result.status in [401, 403]
 
 - name: "Test pod logs"
   uri:
     url: "{{ kiali_base_url }}/api/namespaces/api-test/pods/{{ api_test_pod }}/logs?container=nginx"
     validate_certs: false
   register: result
-  failed_when: result.status >= 500
+  failed_when: result.status >= 500 or result.status in [401, 403]
 
 - name: "Test pod config dump (exercises pods/portforward)"
   uri:
     url: "{{ kiali_base_url }}/api/namespaces/api-test/pods/{{ api_test_pod }}/config_dump"
     validate_certs: false
   register: result
-  failed_when: result.status >= 500
+  failed_when: result.status >= 500 or result.status in [401, 403]
 
 # Group E: Graph endpoints
 - name: "Test graph API endpoints"
@@ -113,7 +115,7 @@
     url: "{{ kiali_base_url }}{{ item.path }}"
     validate_certs: false
   register: result
-  failed_when: result.status >= 500
+  failed_when: result.status >= 500 or result.status in [401, 403]
   loop:
   - { name: "Namespace graph", path: "/api/namespaces/graph?namespaces=api-test&duration=60s" }
   - { name: "Service graph", path: "/api/namespaces/api-test/services/api-test-app/graph" }
