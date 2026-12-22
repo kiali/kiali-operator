@@ -10,7 +10,7 @@ metadata:
 rules:
 - apiGroups: ["kiali.io"]
   resources: ["kialis"]
-  verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 - apiGroups: ["kiali.io"]
   resources: ["ossmconsoles"]
-  verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
