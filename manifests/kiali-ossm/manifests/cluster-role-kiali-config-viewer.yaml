@@ -1,0 +1,18 @@
+# grants read-only access to the Kiali and OSSMConsole custom resources.
+# Read access is opt-in via an explicit RoleBinding, like the admin role: the
+# Kiali CRD permits literal external-service passwords and tokens (the
+# secret:<name>:<key> reference pattern is a convention, not enforced), so
+# this role is deliberately NOT aggregated into the built-in view
+# ClusterRole - a cluster-admin decides who can read the configuration,
+# which may contain credentials.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kiali-config-viewer
+rules:
+- apiGroups: ["kiali.io"]
+  resources: ["kialis"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["kiali.io"]
+  resources: ["ossmconsoles"]
+  verbs: ["get", "list", "watch"]
