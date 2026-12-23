@@ -1,0 +1,234 @@
+# ML-DSA OIDC Authentication Handshaking Test (OpenShift)
+#
+# Runs the OAuth2 authorization-code flow against the mldsa-idp test provider,
+# which signs its id_tokens with ML-DSA-65 and serves HTTPS with an ML-DSA-signed
+# certificate. This exercises Kiali's post-quantum support end-to-end (OSSM-17295):
+#   - Kiali must verify the provider's ML-DSA-signed TLS certificate. The CA is
+#     provided via the kiali-cabundle ConfigMap and insecure_skip_verify_tls is
+#     off, so a failure to verify ML-DSA chains breaks the whole flow.
+#   - Kiali must accept the ML-DSA-65 alg on the id_token and verify its signature
+#     against the AKP key published in the provider's JWKS.
+#
+# Unlike the Hydra handshaking (oidc-handshaking.yml), the mldsa-idp provider has
+# no interactive login - the authorization endpoint immediately redirects back
+# with a code - so there are no login/consent steps.
+
+---
+- name: "Reset: Clear all facts from the previous handshaking run to ensure clean slate"
+  set_fact:
+    auth_endpoint: ""
+    authorize_endpoint: ""
+    kiali_cookies: ""
+    callback_endpoint: ""
+    mldsa_cookie_jar: "/tmp/mldsa-session-cookies.txt"
+    mldsa_workdir: "/tmp/mldsa-handshaking"
+    mldsa_step1_response: ""
+    mldsa_step2_response: ""
+    mldsa_step3_response: ""
+    mldsa_step4_response: ""
+    mldsa_step5_response: ""
+    mldsa_step6_response: ""
+    mldsa_logout_response: ""
+
+- name: "Reset: Prepare a clean working directory and cookie jar"
+  command:
+    argv:
+    - sh
+    - -c
+    - "rm -f {{ mldsa_cookie_jar }} && rm -rf {{ mldsa_workdir }} && mkdir -p {{ mldsa_workdir }}"
+
+- name: "Step 1: Send request to Kiali auth info endpoint and expect OpenID strategy configuration"
+  uri:
+    url: "{{ kiali_base_url }}/api/auth/info"
+    return_content: yes
+    validate_certs: false
+  register: mldsa_step1_response
+
+- name: "Step 1: Assert that the auth info is for openid"
+  assert:
+    that:
+    - mldsa_step1_response.json.strategy == "openid"
+    - mldsa_step1_response.json.authorizationEndpoint is search("openid_redirect")
+
+- name: "Step 1: Set the auth endpoint for next step"
+  set_fact:
+    auth_endpoint: "{{ mldsa_step1_response.json.authorizationEndpoint }}"
+
+- name: "Step 2: Send request to Kiali OpenID redirect endpoint and expect redirect to the ML-DSA provider with nonce cookie"
+  get_all_cookies:
+    url: "{{ auth_endpoint }}"
+    validate_certs: false
+  register: mldsa_step2_response
+
+- name: "Step 2: Assert that Kiali redirected to the ML-DSA provider authorization endpoint with PKCE"
+  assert:
+    that:
+    - mldsa_step2_response.status == 302
+    - mldsa_step2_response.location is defined
+    - mldsa_step2_response.location is search(mldsa_route_host)
+    - mldsa_step2_response.location is not search(hydra_public_route.resources[0].spec.host)
+    - mldsa_step2_response.location is search("code_challenge=")
+    - mldsa_step2_response.location is search("code_challenge_method=S256")
+    - mldsa_step2_response.location is search("nonce=")
+    fail_msg: "Kiali did not redirect to the ML-DSA provider authorization endpoint"
+    success_msg: "Kiali redirected to the ML-DSA provider authorization endpoint"
+
+- name: "Step 2: Set the authorize endpoint and extract Kiali cookies"
+  set_fact:
+    authorize_endpoint: "{{ mldsa_step2_response.location }}"
+    kiali_cookies: "{{ mldsa_step2_response.set_cookie_list | map('regex_replace', '^([^;]+).*', '\\1') | join('; ') }}"
+
+- name: "Step 3: Send request to the ML-DSA provider authorization endpoint and expect immediate redirect back with a code"
+  uri:
+    url: "{{ authorize_endpoint }}"
+    return_content: yes
+    validate_certs: false
+    follow_redirects: none
+    status_code: 302
+  register: mldsa_step3_response
+
+- name: "Step 3: Assert that the provider redirected back to Kiali with an authorization code"
+  assert:
+    that:
+    - mldsa_step3_response.location is defined
+    - mldsa_step3_response.location is search("code=")
+    - mldsa_step3_response.location is search("state=")
+
+- name: "Step 3: Set the Kiali callback endpoint"
+  set_fact:
+    callback_endpoint: "{{ mldsa_step3_response.location }}"
+
+- name: "Step 4: Send request to Kiali callback endpoint with the authorization code and expect successful authentication"
+  # curl with a cookie jar is used instead of the uri module because the ML-DSA
+  # id_token is much larger than an RS256 one, so the session is persisted as
+  # chunked cookies (kiali-token, kiali-token-1, ...). The uri module captures
+  # only a single Set-Cookie header, which would lose the session chunks.
+  command:
+    argv:
+    - curl
+    - -k
+    - -s
+    - --max-redirs
+    - "0"
+    - -H
+    - "Cookie: {{ kiali_cookies }}"
+    - -c
+    - "{{ mldsa_cookie_jar }}"
+    - -o
+    - "{{ mldsa_workdir }}/step4-body.txt"
+    - -D
+    - "{{ mldsa_workdir }}/step4-headers.txt"
+    - -w
+    - "%{http_code}"
+    - "{{ callback_endpoint }}"
+  register: mldsa_step4_status
+
+- name: "Step 4: Read the callback response headers"
+  command:
+    argv:
+    - cat
+    - "{{ mldsa_workdir }}/step4-headers.txt"
+  register: mldsa_step4_headers
+  changed_when: false
+
+- name: "Step 4: Assert that Kiali accepted the ML-DSA signed id_token and created a session"
+  assert:
+    that:
+    - mldsa_step4_status.stdout == "302"
+    # On OpenShift Kiali serves at the web root ("/") and redirects with a
+    # relative location on success. The absence of openid_error is the real
+    # success signal; these items are single-quoted because the regexes contain
+    # ": " which YAML would otherwise parse as a mapping rather than a string.
+    - 'mldsa_step4_headers.stdout is search("(?im)^location: /\r?$")'
+    - 'mldsa_step4_headers.stdout is not search("(?i)openid_error")'
+    # Requires a non-empty cookie value: the failure path also emits
+    # kiali-token-nonce-* and kiali-token-pkce-verifier-* cleanup cookies
+    # (empty values) which a bare name match would satisfy.
+    - 'mldsa_step4_headers.stdout is search("(?im)^set-cookie: kiali-token[^=]*=[^;\s]")'
+    fail_msg: >-
+      Kiali rejected the ML-DSA signed id_token. The session cookie was not created.
+      This means Kiali failed to verify either the ML-DSA-signed TLS certificate of
+      the provider or the ML-DSA-65 signed id_token (see OSSM-17295).
+    success_msg: "Kiali verified the ML-DSA signed id_token and created the session"
+
+- name: "Step 5: Send request to Kiali protected API endpoint and expect successful namespace list"
+  command:
+    argv:
+    - curl
+    - -k
+    - -s
+    - -o
+    - "{{ mldsa_workdir }}/step5-body.json"
+    - -w
+    - "%{http_code}"
+    - -b
+    - "{{ mldsa_cookie_jar }}"
+    - "{{ kiali_base_url }}/api/namespaces"
+  register: mldsa_step5_response
+  changed_when: false
+
+- name: "Step 5: Read the namespaces response body"
+  command:
+    argv:
+    - cat
+    - "{{ mldsa_workdir }}/step5-body.json"
+  register: mldsa_step5_body
+  changed_when: false
+
+- name: "Step 5: Assert that we were able to get the list of namespaces"
+  assert:
+    that:
+    - mldsa_step5_response.stdout == "200"
+    - (mldsa_step5_body.stdout | from_json) | length > 0
+    fail_msg: "The authenticated API request failed - the session created from the ML-DSA id_token is not usable"
+    success_msg: "Successfully authenticated to Kiali with an ML-DSA-65 signed id_token"
+
+- name: "Step 6: Call Kiali logout API and expect the provider end_session_endpoint in the redirect"
+  command:
+    argv:
+    - curl
+    - -k
+    - -s
+    - -o
+    - "{{ mldsa_workdir }}/step6-body.json"
+    - -w
+    - "%{http_code}"
+    - -b
+    - "{{ mldsa_cookie_jar }}"
+    - "{{ kiali_base_url }}/api/logout"
+  register: mldsa_step6_response
+  changed_when: false
+
+- name: "Step 6: Read the logout response body"
+  command:
+    argv:
+    - cat
+    - "{{ mldsa_workdir }}/step6-body.json"
+  register: mldsa_step6_body
+  changed_when: false
+
+- name: "Step 6: Assert logout response contains redirect_url pointing at the ML-DSA provider"
+  assert:
+    that:
+    - mldsa_step6_response.stdout == "200"
+    - (mldsa_step6_body.stdout | from_json).redirect_url is defined
+    - (mldsa_step6_body.stdout | from_json).redirect_url is search(mldsa_route_host | regex_escape ~ "/oauth2/sessions/logout")
+    - (mldsa_step6_body.stdout | from_json).redirect_url is search("id_token_hint=")
+    fail_msg: "Logout response should contain redirect_url pointing to the ML-DSA provider end_session_endpoint"
+    success_msg: "Logout returns a redirect to the ML-DSA provider with the id_token_hint"
+
+- name: "Step 7: Follow the logout redirect URL to the ML-DSA provider and expect redirect to the post-logout page"
+  uri:
+    url: "{{ (mldsa_step6_body.stdout | from_json).redirect_url }}"
+    validate_certs: false
+    follow_redirects: none
+    status_code: [302, 303]
+  register: mldsa_logout_response
+
+- name: "Step 7: Assert the provider accepted the logout and redirected"
+  assert:
+    that:
+    - mldsa_logout_response.status in [302, 303]
+    - mldsa_logout_response.location is defined
+    fail_msg: "The ML-DSA provider should accept the RP-Initiated Logout and redirect"
+    success_msg: "The ML-DSA provider accepted the logout and redirected as expected"

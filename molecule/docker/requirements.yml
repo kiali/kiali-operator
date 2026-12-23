@@ -1,0 +1,24 @@
+# Collection requirements for the MOLECULE TEST CONTAINER only. Do not confuse
+# with the operator's top-level requirements.yml, which must stay in parity with
+# the downstream operator base image.
+#
+# During a molecule run this file replaces requirements.yml in the volume copy
+# of the operator repo (see .prepare-molecule-data-volume in the kiali repo
+# make/Makefile.molecule.mk), so the collections molecule's prerun installs at
+# runtime match what the test harness needs.
+#
+# Why the override exists: the molecule container runs ansible-core 2.20 (current
+# Fedora releases do not support anything older), and under ansible-core 2.19+
+# native templating the community.general json_query filter only works from
+# community.general 14.x on - 9.x passes lazily-templated data to jmespath,
+# which rejects it with "invalid type ... received: unknown". The molecule test
+# playbooks (and only they - the operator roles run in their own image) use
+# json_query under this ansible-core version.
+#
+# The other collections are NOT listed here: the molecule image bakes them from
+# the operator's requirements.yml, and molecule's prerun only shadows a
+# collection when it installs it itself.
+collections:
+- name: https://github.com/ansible-collections/community.general.git
+  type: git
+  version: 14.1.0
