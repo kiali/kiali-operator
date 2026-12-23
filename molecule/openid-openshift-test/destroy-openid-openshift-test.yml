@@ -12,6 +12,18 @@
   - kubernetes.core
   tasks:
 
+  # The kiali-cabundle ConfigMap is test-created (the prepare writes the Hydra CA
+  # key, the ML-DSA phase adds another). Deleting it prevents the stale CA from
+  # flipping HasCustomCAs() to true for every later scenario on the cluster.
+  - name: "Delete kiali-cabundle ConfigMap"
+    k8s:
+      api_version: v1
+      kind: ConfigMap
+      name: kiali-cabundle
+      namespace: "{{ kiali.install_namespace }}"
+      state: absent
+    ignore_errors: true
+
   # =============================================================================
   # CLEANUP KIALI RESOURCES
   # =============================================================================
@@ -156,10 +168,13 @@
 # =============================================================================
 # FINAL CLEANUP: SERVICE ACCOUNT AUTHENTICATION RESOURCES
 # =============================================================================
-# IMPORTANT: Order matters here!
-# 1. Delete the namespace FIRST (while SA still has cluster-admin via CRB)
-# 2. Delete the ClusterRoleBinding LAST (after namespace is gone)
-# If we delete the CRB first, the SA loses permissions and can't delete its namespace.
+# The cleanup must not depend on the molecule-admin ServiceAccount token: the
+# token dies with its namespace, so deleting the namespace first makes every
+# later task fail authentication - the previous order leaked the cluster-admin
+# ClusterRoleBinding on the cluster. After the Authentication revert above, the
+# original administrator credentials work again, so this play first restores
+# the kubeconfig backup taken during prepare and then deletes the binding
+# BEFORE the namespace. Deletion failures propagate rather than being ignored.
 - name: Final cleanup of ServiceAccount authentication resources
   hosts: localhost
   connection: local
@@ -167,24 +182,21 @@
   - kubernetes.core
   tasks:
 
-  - name: "Delete molecule-admin namespace (includes SA, token, and all resources)"
-    k8s:
-      api_version: v1
-      kind: Namespace
-      name: molecule-admin
-      state: absent
-    ignore_errors: true
+  - name: "Get kubeconfig path"
+    set_fact:
+      kubeconfig_path: "{{ lookup('env', 'KUBECONFIG') | default(lookup('env', 'HOME') + '/.kube/config', true) }}"
 
-  - name: "Wait for molecule-admin namespace to be fully deleted"
-    k8s_info:
-      api_version: v1
-      kind: Namespace
-      name: molecule-admin
-    register: ns_check
-    until: ns_check.resources | length == 0
-    retries: 30
-    delay: 5
-    ignore_errors: true
+  - name: "Check for the administrator kubeconfig backup"
+    stat:
+      path: "{{ kubeconfig_path }}.molecule-backup"
+    register: kubeconfig_backup
+
+  - name: "Restore the administrator kubeconfig from the backup"
+    copy:
+      src: "{{ kubeconfig_path }}.molecule-backup"
+      dest: "{{ kubeconfig_path }}"
+      mode: '0600'
+    when: kubeconfig_backup.stat.exists
 
   - name: "Delete molecule-admin-cluster-admin ClusterRoleBinding"
     k8s:
@@ -192,7 +204,23 @@
       kind: ClusterRoleBinding
       name: molecule-admin-cluster-admin
       state: absent
-    ignore_errors: true
+
+  - name: "Delete molecule-admin namespace (includes SA, token, and all resources)"
+    k8s:
+      api_version: v1
+      kind: Namespace
+      name: molecule-admin
+      state: absent
+
+  - name: "Wait for molecule-admin namespace to be fully deleted"
+    k8s_info:
+      api_version: v1
+      kind: Namespace
+      name: molecule-admin
+    register: ns_check
+    until: ns_check is success and ns_check.resources | length == 0
+    retries: 30
+    delay: 5
 
   - name: "DEBUG: ServiceAccount cleanup complete"
     debug:
