@@ -328,6 +328,159 @@
       fail_msg: "FAILED: kiali-app confidential client does not have expected multi-audience configuration. This is required for proper OpenID Connect integration."
       success_msg: "SUCCESS: Multi-audience OAuth2 integration validated - kiali-app confidential client supports multiple audiences as expected."
 
+  # =============================================================================
+  # ML-DSA AUTHENTICATION TEST
+  # Re-points Kiali at the mldsa-idp test provider, which signs its id_tokens
+  # with ML-DSA-65 and serves HTTPS with an ML-DSA-signed certificate. This
+  # exercises Kiali's post-quantum OIDC support end-to-end (OSSM-17295):
+  #   - the provider's CA is distributed via the kiali-cabundle ConfigMap and
+  #     insecure_skip_verify_tls is off, so Kiali must verify the ML-DSA-signed
+  #     TLS certificate, and
+  #   - RBAC checks on the id_token are disabled (the apiserver only accepts
+  #     Hydra-issued tokens), so Kiali must fully validate the ML-DSA-65 signed
+  #     id_token in-house (the alg allowlist and go-jose ML-DSA support added
+  #     for OSSM-17295).
+  # =============================================================================
+
+  - name: "=== ML-DSA AUTHENTICATION TEST ==="
+    debug:
+      msg: "Testing OAuth2 authentication flow against the ML-DSA provider (id_tokens signed with ML-DSA-65, TLS certificate signed with ML-DSA)"
+
+  - name: "ML-DSA: Get the ML-DSA provider Route"
+    k8s_info:
+      api_version: route.openshift.io/v1
+      kind: Route
+      name: "{{ mldsa_idp.route_name }}"
+      namespace: "{{ mldsa_idp.namespace }}"
+    register: mldsa_idp_route_converge
+    failed_when: mldsa_idp_route_converge.resources | length == 0
+
+  - name: "ML-DSA: Set the provider URL facts"
+    set_fact:
+      mldsa_route_host: "{{ mldsa_idp_route_converge.resources[0].spec.host }}"
+      mldsa_base_url: "https://{{ mldsa_idp_route_converge.resources[0].spec.host }}"
+
+  - name: "ML-DSA: Fetch the ML-DSA provider CA certificate"
+    uri:
+      url: "{{ mldsa_base_url }}/ca.pem"
+      return_content: yes
+      validate_certs: false
+    register: mldsa_ca_response
+
+  - name: "ML-DSA: Distribute the CA to Kiali via the kiali-cabundle ConfigMap"
+    # Adds the additional-ca-bundle.pem key alongside the existing
+    # openid-server-ca.crt (Hydra CA); the openid strategy loads both files.
+    k8s:
+      api_version: v1
+      kind: ConfigMap
+      name: kiali-cabundle
+      namespace: "{{ kiali.install_namespace }}"
+      definition:
+        data:
+          additional-ca-bundle.pem: "{{ mldsa_ca_response.content }}"
+
+  - name: "ML-DSA: Extract current Kiali CR"
+    vars:
+      current_kiali_cr_resource: "{{ query('k8s', api_version='kiali.io/v1alpha1', kind='Kiali', resource_name=kiali_cr.metadata.name, namespace=cr_namespace) }}"
+    set_fact:
+      current_kiali_cr_mldsa: "{{ current_kiali_cr_resource[0] }}"
+
+  - name: "ML-DSA: Build Kiali CR pointing at the ML-DSA provider with TLS verification enabled and in-house token validation"
+    set_fact:
+      new_kiali_cr_mldsa: "{{ current_kiali_cr_mldsa | combine({'spec': {'auth': {'openid': {
+        'issuer_uri': mldsa_base_url,
+        'insecure_skip_verify_tls': false,
+        'disable_rbac': true,
+        'discovery_override': {
+          'authorization_endpoint': mldsa_base_url ~ '/oauth2/auth',
+          'end_session_endpoint': mldsa_base_url ~ '/oauth2/sessions/logout',
+          'jwks_uri': mldsa_base_url ~ '/.well-known/jwks.json',
+          'token_endpoint': mldsa_base_url ~ '/oauth2/token',
+          'userinfo_endpoint': mldsa_base_url ~ '/userinfo'
+        }
+      }}}}, recursive=True) }}"
+
+  - name: "ML-DSA: Apply the updated Kiali CR"
+    import_tasks: ../common/set_kiali_cr.yml
+    vars:
+      new_kiali_cr: "{{ new_kiali_cr_mldsa }}"
+  - import_tasks: ../common/wait_for_kiali_cr_changes.yml
+
+  - name: "ML-DSA: Find the Kiali pod"
+    # The kiali-cabundle ConfigMap key was added after the pod started; an
+    # optional ConfigMap volume key is not reliably propagated to an
+    # already-running pod in time. Restart Kiali so the CA bundle is mounted
+    # from pod start.
+    k8s_info:
+      api_version: v1
+      kind: Pod
+      namespace: "{{ kiali.install_namespace }}"
+      label_selectors:
+      - app.kubernetes.io/name=kiali
+    register: kiali_pods_for_restart
+
+  - name: "ML-DSA: Restart Kiali to mount the CA bundle"
+    k8s:
+      state: absent
+      wait: true
+      api_version: v1
+      kind: Pod
+      namespace: "{{ kiali.install_namespace }}"
+      name: "{{ kiali_pods_for_restart.resources[0].metadata.name }}"
+    when: kiali_pods_for_restart.resources | length > 0
+
+  - import_tasks: ../common/wait_for_kiali_running.yml
+  - import_tasks: ../common/tasks.yml
+
+  - name: "ML-DSA: Re-set kiali_base_url after tasks.yml reset"
+    set_fact:
+      kiali_base_url: "https://{{ kiali_route_host }}"
+
+  - name: "ML-DSA: Assert the ConfigMap reflects the ML-DSA provider configuration"
+    assert:
+      that:
+      - kiali_configmap.auth.openid.issuer_uri == mldsa_base_url
+      - not (kiali_configmap.auth.openid.insecure_skip_verify_tls | bool)
+      - kiali_configmap.auth.openid.disable_rbac | bool
+      fail_msg: "Kiali is not configured for the ML-DSA provider with TLS verification enabled and RBAC disabled"
+      success_msg: "Kiali is configured for the ML-DSA provider: TLS verification on, in-house id_token validation on"
+
+  - name: "ML-DSA: Run the ML-DSA handshaking test"
+    include_tasks: mldsa-handshaking.yml
+
+  - name: "ML-DSA: Get Kiali pod logs to verify no authentication rejections occurred"
+    # Only the active (non-terminating) pod is read: the previous pod can still
+    # be listed while terminating, and its logs would not cover this test phase.
+    k8s_info:
+      api_version: v1
+      kind: Pod
+      namespace: "{{ kiali.install_namespace }}"
+      label_selectors:
+      - app.kubernetes.io/name=kiali
+    register: kiali_pods_mldsa_all
+
+  - name: "ML-DSA: Select the active Kiali pod"
+    set_fact:
+      kiali_pods_mldsa: "{{ kiali_pods_mldsa_all.resources | rejectattr('metadata.deletionTimestamp', 'defined') | list }}"
+
+  - name: "ML-DSA: Read Kiali pod logs"
+    k8s_log:
+      name: "{{ kiali_pods_mldsa[0].metadata.name }}"
+      namespace: "{{ kiali.install_namespace }}"
+      container: kiali
+    register: kiali_logs_mldsa
+    when: kiali_pods_mldsa | length > 0
+
+  - name: "ML-DSA: Assert the Kiali logs show no OIDC authentication rejections"
+    assert:
+      that:
+      - "'Authentication rejected' not in kiali_logs_mldsa.log"
+      - "'unexpected alg' not in kiali_logs_mldsa.log"
+      - "'the signature of the OpenId token is invalid' not in kiali_logs_mldsa.log"
+      fail_msg: "Kiali logged an OIDC authentication rejection while talking to the ML-DSA provider - the ML-DSA verification failed somewhere."
+      success_msg: "Kiali processed the ML-DSA OIDC flow without any authentication rejections."
+    when: kiali_logs_mldsa.log is defined
+
   - name: "=== OPENID-OPENSHIFT-TEST COMPLETED SUCCESSFULLY ==="
     debug:
       msg:
@@ -335,3 +488,4 @@
       - "Kiali successfully authenticated using Hydra as OIDC provider on OpenShift"
       - "Auto-discovery working correctly"
       - "disable_rbac: false (per-user RBAC) configuration validated"
+      - "ML-DSA signed id_tokens and ML-DSA TLS certificates verified (OSSM-17295)"

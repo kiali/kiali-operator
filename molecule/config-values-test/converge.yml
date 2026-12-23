@@ -553,8 +553,8 @@
       that:
       - kiali_pod.resources[0].spec | json_query(es1_volume_secretName_query) | join == 'extra-secret-1'
       - kiali_pod.resources[0].spec | json_query(es2_volume_secretName_query) | join == 'extra-secret-2'
-      - kiali_pod.resources[0].spec | json_query(es1_volume_optional_query) | join
-      - kiali_pod.resources[0].spec | json_query(es2_volume_optional_query) | join
+      - kiali_pod.resources[0].spec | json_query(es1_volume_optional_query) == [true]
+      - kiali_pod.resources[0].spec | json_query(es2_volume_optional_query) == [true]
       - kiali_pod.resources[0].spec | json_query(es1_mountPath_query) | join == '/extra-secret-1'
       - kiali_pod.resources[0].spec | json_query(es2_mountPath_query) | join == '/extra-secret-2'
 
