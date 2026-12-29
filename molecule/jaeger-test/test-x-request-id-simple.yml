@@ -57,18 +57,18 @@
   - name: Search for log lines containing both our request ID and Prometheus context
     set_fact:
       prometheus_request_correlation_found: true
-    when: 
+    when:
     - kiali_logs.log is defined
-    - kiali_logs.log | regex_search('.*' + test_request_id + '.*prometheus.*', ignorecase=True) or 
-      kiali_logs.log | regex_search('.*prometheus.*' + test_request_id + '.*', ignorecase=True)
+    - (kiali_logs.log | regex_search('.*' + test_request_id + '.*prometheus.*', ignorecase=True)) is not none or
+      (kiali_logs.log | regex_search('.*prometheus.*' + test_request_id + '.*', ignorecase=True)) is not none
 
   - name: Search for log lines containing both our request ID and X-Request-Id handling
     set_fact:
       request_id_correlation_found: true
-    when: 
+    when:
     - kiali_logs.log is defined
-    - kiali_logs.log | regex_search('.*' + test_request_id + '.*(x-request-id|request-id).*', ignorecase=True) or
-      kiali_logs.log | regex_search('.*(x-request-id|request-id).*' + test_request_id + '.*', ignorecase=True)
+    - (kiali_logs.log | regex_search('.*' + test_request_id + '.*(x-request-id|request-id).*', ignorecase=True)) is not none or
+      (kiali_logs.log | regex_search('.*(x-request-id|request-id).*' + test_request_id + '.*', ignorecase=True)) is not none
 
   # Display results
   - name: Display X-Request-Id propagation test results

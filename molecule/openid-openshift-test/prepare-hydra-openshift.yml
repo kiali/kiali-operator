@@ -246,6 +246,28 @@
           openid-server-ca.crt: "{{ hydra_tls_secret.resources[0].data['ca.pem'] | b64decode }}"
 
   # =============================================================================
+  # VERIFY THE ML-DSA TEST PROVIDER IS PRE-INSTALLED
+  # =============================================================================
+
+  - name: "Get ML-DSA provider Route"
+    k8s_info:
+      api_version: route.openshift.io/v1
+      kind: Route
+      name: "{{ mldsa_idp.route_name }}"
+      namespace: "{{ mldsa_idp.namespace }}"
+    register: mldsa_idp_route
+    failed_when: mldsa_idp_route.resources | length == 0
+
+  - name: "Verify ML-DSA provider OIDC discovery endpoint is accessible via Route"
+    uri:
+      url: "https://{{ mldsa_idp_route.resources[0].spec.host }}/.well-known/openid-configuration"
+      validate_certs: false
+    register: mldsa_idp_discovery
+    until: mldsa_idp_discovery.status == 200
+    retries: 30
+    delay: 5
+
+  # =============================================================================
   # CONFIGURE OPENSHIFT TO ACCEPT HYDRA OIDC TOKENS (FOR PER-USER RBAC)
   # =============================================================================
   # This configures OpenShift's Authentication resource to accept Hydra-issued

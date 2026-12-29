@@ -13,7 +13,7 @@ provisioner:
     defaults:
       callbacks_enabled: junit
   playbooks:
-    destroy: ../default/destroy.yml
+    destroy: ./destroy-openid-test.yml
     prepare: ../default/prepare.yml
     cleanup: ../default/cleanup.yml
   inventory:
@@ -28,6 +28,11 @@ provisioner:
         hydra:
           admin_port: 30448
           public_port: 30967
+        mldsa_idp:
+          # The ML-DSA test OpenID provider (mldsa-idp) deployed alongside Hydra
+          # by the hack scripts. It signs its id_tokens with ML-DSA-65 and serves
+          # HTTPS with an ML-DSA certificate (OSSM-17295).
+          public_port: 30968
         openid:
           username: admin@example.com
           password: password

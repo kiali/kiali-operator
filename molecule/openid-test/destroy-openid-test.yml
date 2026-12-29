@@ -1,0 +1,25 @@
+# Destroy playbook for openid-test
+# Deletes the kiali-cabundle ConfigMap created by the ML-DSA phase of converge.yml
+# before running the base destroy. Without this, the ConfigMap survives the test
+# with a stale CA and flips HasCustomCAs() to true for every later scenario on the
+# shared cluster, putting their outbound TLS on a path production does not use by
+# default.
+---
+- name: Delete the kiali-cabundle ConfigMap created by the ML-DSA phase
+  hosts: localhost
+  connection: local
+  collections:
+  - kubernetes.core
+  tasks:
+
+  - name: "Delete kiali-cabundle ConfigMap"
+    k8s:
+      api_version: v1
+      kind: ConfigMap
+      name: kiali-cabundle
+      namespace: "{{ kiali.install_namespace }}"
+      state: absent
+    ignore_errors: true
+
+- name: Include the base destroy play to destroy Kiali
+  import_playbook: ../default/destroy.yml

@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3
 """
 Custom Ansible module to make HTTP requests and capture ALL Set-Cookie headers.
 Ansible's uri module only captures one Set-Cookie header when multiple are present.

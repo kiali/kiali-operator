@@ -26,6 +26,13 @@ provisioner:
           control_plane_namespace: istio-system
         hydra:
           namespace: ory
+        mldsa_idp:
+          # The ML-DSA test OpenID provider (mldsa-idp) deployed alongside Hydra
+          # by the hack scripts. It signs its id_tokens with ML-DSA-65 and serves
+          # HTTPS with an ML-DSA certificate (OSSM-17295). Its Route URL is
+          # discovered dynamically from the cluster.
+          namespace: ory
+          route_name: mldsa-idp
         openid:
           username: admin@example.com
           password: password
